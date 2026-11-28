@@ -97,6 +97,11 @@ class MyComponents(context: ApplicationLoader.Context)
     new play.api.i18n.DefaultLangsProvider(configuration).get)
   lazy val defaultMessages: play.api.i18n.Messages = messagesApi.preferred(langs.availables)
 
+  lazy val envBanner: Option[String] = utils.EnvBanner.fromConfig(configuration)
+
+  override def httpFilters: Seq[play.api.mvc.EssentialFilter] =
+    new utils.EnvBannerFilter(envBanner) +: super.httpFilters
+
   lazy val clock = wire[Clock]
   lazy val authenticatorDecoder = wire[Base64AuthenticatorEncoder]
   lazy val idGenerator = new SecureRandomIDGenerator()
