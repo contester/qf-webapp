@@ -29,9 +29,11 @@ Besides the usual Play keys (`play.http.secret.key`, `play.application.loader = 
     fileserver.url = "http://bridge-host:port/fs/"   # the bridge's /fs2/ and /protopackage/ proxy (test outputs)
     fileserver.shortn = "..."                        # informational `contest` parameter of those requests
 
-Optional: `notify.keepalive.*` (database notifications, below), `palevo.*` (IRC announcements, below), and
-`play.i18n.langs` (the UI defaults to Russian, `["ru"]` from `conf/messages.ru`, regardless of the browser's
-`Accept-Language`; set `play.i18n.langs = ["en"]` for English from `conf/messages`).
+Optional: `notify.keepalive.*` (database notifications, below), `palevo.*` (IRC announcements, below), `banner`
+(a non-empty string shows a fixed top banner on every page, e.g. for test/rehearsal deployments), `-Dqf.log.dir=...`
+(overrides the default `${application.home:-.}/logs` log directory in `conf/logback.xml`), and `play.i18n.langs`
+(the UI defaults to Russian, `["ru"]` from `conf/messages.ru`, regardless of the browser's `Accept-Language`; set
+`play.i18n.langs = ["en"]` for English from `conf/messages`).
 
 `play.http.secret.key` MUST be set to a long random secret in every deployment (e.g. `openssl rand -base64 48`),
 never a default or a value from a repository: it signs the Play session and the CSRF token, which carry the admin
@@ -42,6 +44,21 @@ CSRF: forms carry Play's token. The JavaScript POSTs of the admin buttons (rejud
 clarification) and of the contestant's message acknowledgement send `X-Requested-With: XMLHttpRequest` instead, which
 the application's CSRF configuration accepts (a cross-site page cannot send that header without a CORS preflight,
 and no CORS is enabled).
+
+## Systemd & Packaging
+
+The repository ships systemd units (`systemd/qf-webapp.service` and `systemd/qf-webapp-test.service`), environment files
+(`systemd/qf-webapp.sysconfig` and `systemd/qf-webapp-test.sysconfig`), HOCON templates (`systemd/main.conf` and
+`systemd/test.conf`), sysusers definition (`qf-webapp.sysusers`), and an RPM spec (`qf-webapp.spec`, built with `tito`).
+
+- Production service (`qf-webapp.service`): reads `/etc/qf-webapp/main.conf` and `/etc/sysconfig/qf-webapp`, listens
+  on `127.0.0.1:9000` by default, writes logs to `/var/log/qf-webapp` via `-Dqf.log.dir=/var/log/qf-webapp`.
+- Test service (`qf-webapp-test.service`): reads `/etc/qf-webapp/test.conf` and `/etc/sysconfig/qf-webapp-test`,
+  listens on `127.0.0.1:9010` by default, writes logs to `/var/log/qf-webapp-test`, and sets `banner` so every page
+  displays a prominent environment banner. Do not connect `/etc/qf-webapp/test.conf` to production `palevo`.
+
+Edit `/etc/qf-webapp/main.conf` (and `/etc/qf-webapp/test.conf` if used) to set `play.http.secret.key`, PostgreSQL
+credentials, and `fileserver.url` before enabling the service.
 
 ## Admin pages
 

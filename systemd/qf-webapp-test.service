@@ -1,0 +1,36 @@
+[Unit]
+Description=Contester qf-webapp contest web front end (test)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=120s
+TimeoutStopSec=30s
+User=qf-webapp
+Group=qf-webapp
+StateDirectory=qf-webapp-test
+LogsDirectory=qf-webapp-test
+RuntimeDirectory=qf-webapp-test
+WorkingDirectory=/var/lib/qf-webapp-test
+EnvironmentFile=-/etc/sysconfig/qf-webapp-test
+ExecStart=/usr/lib/qf-webapp/bin/qf -Dconfig.file=${QF_CONFIG} -Dhttp.address=${QF_HTTP_ADDRESS} -Dhttp.port=${QF_HTTP_PORT} -Dpidfile.path=/dev/null -Dqf.log.dir=/var/log/qf-webapp-test $QF_JAVA_OPTS $QF_EXTRA_OPTS
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

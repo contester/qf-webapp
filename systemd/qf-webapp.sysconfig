@@ -1,0 +1,6 @@
+# Environment overrides for qf-webapp.service (/etc/sysconfig/qf-webapp)
+QF_CONFIG=/etc/qf-webapp/main.conf
+QF_HTTP_ADDRESS=127.0.0.1
+QF_HTTP_PORT=9000
+QF_JAVA_OPTS="-J-Xms4G -J-Xmx12G"
+QF_EXTRA_OPTS=""
