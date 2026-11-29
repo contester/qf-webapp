@@ -1,15 +1,22 @@
 package pages
 
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.Base64
+
+import com.sun.net.httpserver.{HttpExchange, HttpHandler, HttpServer}
 import models.ContestFixture
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import play.api.http.Writeable
+import play.api.libs.json.Json
 import play.api.mvc.Result
 import play.api.test.FakeRequest
 import play.api.test.Helpers._
 import play.api.{Application, ApplicationLoader, Environment, Mode, Play}
 
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.duration._
+import scala.concurrent.{Await, ExecutionContext, Future}
 
 /**
   * The admin pages through the real application (MyApplicationLoader, its routes, filters and Silhouette) on a
@@ -25,27 +32,32 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   private var app: Application = _
 
+  private def buildApp(bridgeUrl: String, bridgeToken: String): Application = {
+    val env = Environment.simple(mode = Mode.Test)
+    val settings: Map[String, AnyRef] = Map(
+      "play.application.loader" -> "MyApplicationLoader",
+      "play.http.secret.key" -> "admin-pages-http-spec-secret-0123456789abcdef",
+      "slick.dbs.default.profile" -> "org.stingray.contester.dbmodel.MyPostgresProfile$",
+      "slick.dbs.default.db.driver" -> "org.postgresql.Driver",
+      "slick.dbs.default.db.url" -> fx.url.get,
+      "slick.dbs.default.db.user" -> fx.user,
+      "slick.dbs.default.db.password" -> fx.password,
+      "slick.dbs.default.db.numThreads" -> Integer.valueOf(4),
+      "slick.dbs.default.db.maxConnections" -> Integer.valueOf(4),
+      "bridge.url" -> bridgeUrl,
+      "bridge.token" -> bridgeToken)
+    val context = ApplicationLoader.Context.create(env, settings)
+    val loaded = ApplicationLoader(context).load(context) // play.application.loader: MyApplicationLoader
+    Play.start(loaded)
+    loaded
+  }
+
   override protected def beforeAll(): Unit = {
     super.beforeAll()
     if (fx.url.isDefined) {
       fx.create()
-      val env = Environment.simple(mode = Mode.Test)
-      val settings: Map[String, AnyRef] = Map(
-        "play.application.loader" -> "MyApplicationLoader",
-        "play.http.secret.key" -> "admin-pages-http-spec-secret-0123456789abcdef",
-        "slick.dbs.default.profile" -> "org.stingray.contester.dbmodel.MyPostgresProfile$",
-        "slick.dbs.default.db.driver" -> "org.postgresql.Driver",
-        "slick.dbs.default.db.url" -> fx.url.get,
-        "slick.dbs.default.db.user" -> fx.user,
-        "slick.dbs.default.db.password" -> fx.password,
-        "slick.dbs.default.db.numThreads" -> Integer.valueOf(4),
-        "slick.dbs.default.db.maxConnections" -> Integer.valueOf(4),
-        // nothing listens there: asset fetches fail fast and the pages render without them
-        "fileserver.url" -> "http://127.0.0.1:9/fs/",
-        "fileserver.shortn" -> "spec")
-      val context = ApplicationLoader.Context.create(env, settings)
-      app = ApplicationLoader(context).load(context) // play.application.loader: MyApplicationLoader
-      Play.start(app)
+      // nothing listens there: asset fetches fail fast and the pages render with a warning alert
+      app = buildApp("http://127.0.0.1:9", "spec-token")
     }
   }
 
@@ -55,16 +67,21 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     super.afterAll()
   }
 
-  private def run[A](req: FakeRequest[A])(implicit w: Writeable[A]): Future[Result] = route(app, req).getOrElse(fail(s"no route for ${req.method} ${req.uri}"))
+  private def runOn[A](appInst: Application, req: FakeRequest[A])(implicit w: Writeable[A]): Future[Result] =
+    route(appInst, req).getOrElse(fail(s"no route for ${req.method} ${req.uri}"))
+
+  private def run[A](req: FakeRequest[A])(implicit w: Writeable[A]): Future[Result] = runOn(app, req)
 
   private def form(method: String, uri: String, fields: (String, String)*) =
     FakeRequest(method, uri).withFormUrlEncodedBody(fields: _*).withHeaders("Csrf-Token" -> "nocheck")
 
-  private lazy val adminSession: Seq[(String, String)] = {
-    val r = run(form(POST, "/admin/login", "username" -> "admin@example.org", "password" -> "secret"))
+  private def loginAdmin(appInst: Application): Seq[(String, String)] = {
+    val r = runOn(appInst, form(POST, "/admin/login", "username" -> "admin@example.org", "password" -> "secret"))
     assert(status(r) == SEE_OTHER, contentAsString(r))
     session(r).data.toSeq
   }
+
+  private lazy val adminSession: Seq[(String, String)] = loginAdmin(app)
 
   private def asAdmin[A](req: FakeRequest[A]): FakeRequest[A] = req.withSession(adminSession: _*)
 
@@ -79,6 +96,21 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     val r = get(uri)
     assert(status(r) == OK, s"$uri: ${status(r)} ${contentAsString(r).take(500)}")
     contentAsString(r)
+  }
+
+  private def streamedBytes(appInst: Application, r: Future[Result]): Array[Byte] =
+    Await.result(Await.result(r, 5.seconds).body.consumeData(appInst.materializer), 5.seconds).toArray
+
+  private def streamedUtf8(appInst: Application, r: Future[Result]): String =
+    new String(streamedBytes(appInst, r), UTF_8)
+
+  private def blobJson(body: String) = {
+    val raw = body.getBytes(UTF_8)
+    Json.obj(
+      "data_base64" -> Base64.getEncoder.encodeToString(raw),
+      "original_size" -> raw.length.toLong,
+      "truncated" -> false
+    )
   }
 
   test("participants page lists the round's participants with their state") {
@@ -199,6 +231,7 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(ok(s"/admin/submits/${fx.round}").contains(s"result-row-$id"))
     val shown = ok(s"/admin/showsubmit/${fx.round}/$id")
     assert(shown.contains("Задача Z") && shown.contains("(revision 1)"))
+    assert(shown.contains("alert-warning"))
     assert(ok(s"/admin/rejudge/${fx.round}").contains("revision 1"))
     val r = post(s"/admin/rejudgeProblem/${fx.round}", "problem" -> "Z", "all" -> "true")
     assert(status(r) == SEE_OTHER && flash(r).get("success").exists(_.startsWith("1 ")))
@@ -241,5 +274,149 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
       val own = one(sql"insert into clarifications (season_id, round_id, problem, text) values (${fx.season}, ${fx.round}, 'A', 'own') returning id".as[Long])
       assert(status(run(asAdmin(form(POST, s"/admin/deleteClarification/${fx.round}/$own")))) == OK)
     } finally fx.exec(sqlu"delete from clarifications where id = $clr")
+  }
+
+  test("showsubmit, artifact streaming, and archive download work end-to-end against a mock bridge") {
+    assume(fx.url.isDefined)
+    val subId = fx.insertSubmit()
+    val t1 = fx.insertTesting(subId)
+    fx.exec(sqlu"insert into results (testing_id, test_no, result_code, points, time_ms, memory_bytes) values ($t1, 0, 2, 0, 0, 0)")
+    fx.exec(sqlu"update testings set finished_at = now(), problem_revision = 1 where id = $t1")
+    val t2 = fx.finishSubmit(subId, passed = 2, revision = 2)
+
+    val otherSub = fx.insertSubmit()
+    val otherTesting = fx.finishSubmit(otherSub, passed = 1, revision = 1)
+
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    def send(ex: HttpExchange, status: Int, ct: String, body: Array[Byte], extra: (String, String)*): Unit = {
+      ex.getResponseHeaders.set("Content-Type", ct)
+      extra.foreach { case (k, v) => ex.getResponseHeaders.set(k, v) }
+      ex.sendResponseHeaders(status, body.length.toLong)
+      val out = ex.getResponseBody
+      try out.write(body)
+      finally out.close()
+    }
+    server.createContext("/", new HttpHandler {
+      override def handle(ex: HttpExchange): Unit = {
+        val in = ex.getRequestBody
+        try {
+          while (in.read() != -1) ()
+          if (!Option(ex.getRequestHeaders.getFirst("Authorization")).contains("Bearer mock-bridge-token")) {
+            send(ex, 401, "application/json", """{"error":"authentication required"}""".getBytes(UTF_8))
+          } else {
+            val path = ex.getRequestURI.getPath
+            val query = Option(ex.getRequestURI.getRawQuery).getOrElse("")
+            if (path == s"/api/v1/testings/$t1/tests") {
+              val payload = Json.stringify(Json.obj(
+                "testing_id" -> t1,
+                "source" -> "local",
+                "compile" -> Json.obj(
+                  "stdout" -> blobJson("comp-out-t1"),
+                  "stderr" -> blobJson("comp-err-t1")
+                ),
+                "tests" -> Json.arr()
+              ))
+              send(ex, 200, "application/json", payload.getBytes(UTF_8))
+            } else if (path == s"/api/v1/testings/$t2/tests") {
+              val payload = Json.stringify(Json.obj(
+                "testing_id" -> t2,
+                "source" -> "local",
+                "tests" -> Json.arr(Json.obj(
+                  "test_no" -> 1,
+                  "input" -> blobJson("in-t2"),
+                  "output" -> blobJson("out-t2"),
+                  "answer" -> blobJson("ans-t2"),
+                  "solution_stderr" -> blobJson("solerr-t2"),
+                  "tester_output" -> blobJson("tout-t2"),
+                  "tester_error" -> blobJson("terr-t2"),
+                  "interactor_error" -> blobJson("interactor-t2")
+                ))
+              ))
+              send(ex, 200, "application/json", payload.getBytes(UTF_8))
+            } else if (path == s"/api/v1/testings/$t1/artifacts/compile_stderr" && query == "") {
+              send(ex, 200, "text/plain; charset=utf-8", "warn: old compile".getBytes(UTF_8),
+                "Content-Disposition" -> s"""inline; filename="testing-$t1-compile_stderr.txt"""")
+            } else if (path == s"/api/v1/testings/$t2/tests/1/artifacts/interactor_err") {
+              val dl = query == "download=1"
+              val ct = if (dl) "application/octet-stream" else "text/plain; charset=utf-8"
+              val disp = if (dl) s"""attachment; filename="testing-$t2-test-1-interactor_err.txt""""
+              else s"""inline; filename="testing-$t2-test-1-interactor_err.txt""""
+              send(ex, 200, ct, "interactor-log-t2".getBytes(UTF_8), "Content-Disposition" -> disp)
+            } else if (path == s"/api/v1/testings/$t1/archive") {
+              send(ex, 200, "application/zip", "PK\u0003\u0004mock-zip-t1".getBytes(UTF_8),
+                "Content-Disposition" -> s"""attachment; filename="testing-$t1.zip"""")
+            } else {
+              send(ex, 404, "application/json", """{"error":"not found"}""".getBytes(UTF_8))
+            }
+          }
+        } finally {
+          in.close()
+        }
+      }
+    })
+    server.start()
+    var mockApp: Application = null
+    try {
+      mockApp = buildApp(s"http://127.0.0.1:${server.getAddress.getPort}", "mock-bridge-token")
+      val sess = loginAdmin(mockApp)
+      def mGet(uri: String) = runOn(mockApp, FakeRequest(GET, uri).withSession(sess: _*))
+
+      // Current testing (t2) page
+      val currRes = mGet(s"/admin/showsubmit/${fx.round}/$subId")
+      assert(status(currRes) == OK)
+      val currHtml = contentAsString(currRes)
+      assert(!currHtml.contains("alert-warning"))
+      assert(currHtml.contains("interactor-t2") && currHtml.contains("Stderr интерактора"))
+      assert(currHtml.contains(s"/admin/downloadSubmit/${fx.round}/$subId?testing=$t2"))
+      assert(currHtml.contains(s"/admin/submitArtifact/${fx.round}/$subId/test/1/interactor_err?testing=$t2"))
+
+      // Historical testing (t1) page with compile_stderr link
+      val histRes = mGet(s"/admin/showsubmit/${fx.round}/$subId?testing=$t1")
+      assert(status(histRes) == OK)
+      val histHtml = contentAsString(histRes)
+      assert(!histHtml.contains("alert-warning"))
+      assert(histHtml.contains("comp-err-t1"))
+      assert(histHtml.contains(s"/admin/downloadSubmit/${fx.round}/$subId?testing=$t1"))
+      assert(histHtml.contains(s"/admin/submitArtifact/${fx.round}/$subId/task/compile_stderr?testing=$t1"))
+
+      // Archive download for historical testing t1
+      val archRes = mGet(s"/admin/downloadSubmit/${fx.round}/$subId?testing=$t1")
+      assert(status(archRes) == OK)
+      assert(contentType(archRes).contains("application/zip"))
+      assert(header(CONTENT_DISPOSITION, archRes).exists(_.contains(s"testing-$t1.zip")))
+      assert(header("X-Content-Type-Options", archRes).contains("nosniff"))
+      assert(streamedUtf8(mockApp, archRes) == "PK\u0003\u0004mock-zip-t1")
+
+      // Inline test artifact streaming for t2
+      val inlineRes = mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/1/interactor_err?testing=$t2")
+      assert(status(inlineRes) == OK)
+      assert(header(CONTENT_DISPOSITION, inlineRes).exists(_.startsWith("inline;")))
+      assert(header("X-Content-Type-Options", inlineRes).contains("nosniff"))
+      assert(header("Content-Security-Policy", inlineRes).contains("default-src 'none'"))
+      assert(streamedUtf8(mockApp, inlineRes) == "interactor-log-t2")
+
+      // Download test artifact streaming for t2
+      val dlRes = mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/1/interactor_err?testing=$t2&download=true")
+      assert(status(dlRes) == OK)
+      assert(header(CONTENT_DISPOSITION, dlRes).exists(_.startsWith("attachment;")))
+      assert(streamedUtf8(mockApp, dlRes) == "interactor-log-t2")
+
+      // Task artifact streaming for t1
+      val taskRes = mGet(s"/admin/submitArtifact/${fx.round}/$subId/task/compile_stderr?testing=$t1")
+      assert(status(taskRes) == OK)
+      assert(streamedUtf8(mockApp, taskRes) == "warn: old compile")
+
+      // Validation & ownership & auth checks
+      assert(status(mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/1/bogus")) == BAD_REQUEST)
+      assert(status(mGet(s"/admin/submitArtifact/${fx.round}/$subId/task/bogus")) == BAD_REQUEST)
+      assert(status(mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/0/input")) == BAD_REQUEST)
+      assert(status(mGet(s"/admin/downloadSubmit/${fx.round}/$subId?testing=$otherTesting")) == NOT_FOUND)
+      assert(status(mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/1/input?testing=$otherTesting")) == NOT_FOUND)
+      val unauth = runOn(mockApp, FakeRequest(GET, s"/admin/downloadSubmit/${fx.round}/$subId"))
+      assert(status(unauth) == SEE_OTHER && redirectLocation(unauth).exists(_.contains("/admin/login")))
+    } finally {
+      try if (mockApp != null) Play.stop(mockApp)
+      finally server.stop(0)
+    }
   }
 }

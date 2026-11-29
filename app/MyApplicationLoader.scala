@@ -146,6 +146,9 @@ class MyComponents(context: ApplicationLoader.Context)
 
   lazy val dbConfig: DatabaseConfig[JdbcProfile] = slickApi.dbConfig[JdbcProfile](DbName("default"))
 
+  lazy val bridgeOutputs: models.BridgeOutputs =
+    models.BridgeOutputs.fromConfig(configuration, wsClient)(executionContext, materializer)
+
   lazy val palevoSink: palevo.PalevoSink = palevo.PalevoSink.fromConfig(configuration, wsClient, actorSystem)(executionContext)
 
   // Minutes before the start and the end at which palevo is told "in N minutes"; edges of the status actor's round clock.

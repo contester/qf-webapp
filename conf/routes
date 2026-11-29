@@ -54,7 +54,9 @@ POST /admin/postAnswer/:clrId controllers.AdminApplication.postAnswer(clrId: Lon
 GET /admin/postAnswer/:clrId controllers.AdminApplication.postAnswerForm(clrId: Long)
 
 GET /admin/showsubmit/:contestId/:id controllers.AdminApplication.showSubmit(contestId: Int, id: Int, testing: Option[Long] ?= None)
-GET /admin/downloadSubmit/:contestId/:id controllers.AdminApplication.downloadArchiveSubmit(contestId: Int, id: Int)
+GET /admin/downloadSubmit/:contestId/:id controllers.AdminApplication.downloadArchiveSubmit(contestId: Int, id: Int, testing: Option[Long] ?= None)
+GET /admin/submitArtifact/:contestId/:id/task/:kind controllers.AdminApplication.showTaskArtifact(contestId: Int, id: Int, kind: String, testing: Option[Long] ?= None, download: Boolean ?= false)
+GET /admin/submitArtifact/:contestId/:id/test/:testNo/:kind controllers.AdminApplication.showTestArtifact(contestId: Int, id: Int, testNo: Int, kind: String, testing: Option[Long] ?= None, download: Boolean ?= false)
 
 GET /admin/login controllers.AdminAuthForms.login
 POST /admin/login controllers.AdminAuthForms.authenticate

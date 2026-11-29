@@ -26,8 +26,8 @@ Besides the usual Play keys (`play.http.secret.key`, `play.application.loader = 
     slick.dbs.default.db.url = "jdbc:postgresql://host:5432/contester"
     slick.dbs.default.db.user = "..."
     slick.dbs.default.db.password = "..."
-    fileserver.url = "http://bridge-host:port/fs/"   # the bridge's /fs2/ and /protopackage/ proxy (test outputs)
-    fileserver.shortn = "..."                        # informational `contest` parameter of those requests
+    bridge.url = "http://127.0.0.1:8082"             # bridge-teacherweb artifact API (/api/v1/testings/...)
+    bridge.token = "..."                             # Bearer token matching bridge-teacherweb
 
 Optional: `notify.keepalive.*` (database notifications, below), `palevo.*` (IRC announcements, below), `banner`
 (a non-empty string shows a fixed top banner on every page, e.g. for test/rehearsal deployments), `-Dqf.log.dir=...`
@@ -58,7 +58,7 @@ The repository ships systemd units (`systemd/qf-webapp.service` and `systemd/qf-
   displays a prominent environment banner. Do not connect `/etc/qf-webapp/test.conf` to production `palevo`.
 
 Edit `/etc/qf-webapp/main.conf` (and `/etc/qf-webapp/test.conf` if used) to set `play.http.secret.key`, PostgreSQL
-credentials, and `fileserver.url` before enabling the service.
+credentials, `bridge.url`, and `bridge.token` before enabling the service.
 
 ## Admin pages
 

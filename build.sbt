@@ -89,10 +89,6 @@ libraryDependencies ~= { _ map {
   case m => m
 }}
 
-Compile / PB.targets := Seq(
-  scalapb.gen() -> (Compile / sourceManaged).value
-)
-
 Compile / javacOptions ++= Seq("--release", "17")
 // The DB specs share one database; run suites one at a time.
 Test / parallelExecution := false

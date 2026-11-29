@@ -3,23 +3,20 @@ package controllers
 import actors.StatusActor.ClarificationAnswered
 import actors.StatusActor
 import akka.NotUsed
-import akka.stream.scaladsl.{Merge, Source}
+import akka.stream.scaladsl.Source
 import com.github.nscala_time.time.Imports._
 import com.mohiva.play.silhouette.api.actions.SecuredRequest
 import com.mohiva.play.silhouette.api.{Authorization, Silhouette}
 import com.mohiva.play.silhouette.impl.authenticators.SessionAuthenticator
 import models._
-import org.apache.commons.io.FileUtils
 import org.stingray.contester.dbmodel.{Clarification, Problem}
 import play.api.data.Form
 import play.api.data.Forms._
 import play.api.http.ContentTypes
 import play.api.i18n.I18nSupport
 import play.api.libs.EventSource.Event
-import play.api.libs.json.Json
-import play.api.libs.ws.WSClient
 import play.api.mvc._
-import play.api.{Configuration, Logging}
+import play.api.Logging
 import slick.basic.DatabaseConfig
 import slick.jdbc.JdbcProfile
 import utils.auth.AdminEnv
@@ -38,8 +35,7 @@ case class ClarificationResponse(answer: String)
 class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEnv], dbConfig: DatabaseConfig[JdbcProfile],
                              monitorModel: Monitor,
                              statusActorModel: StatusActorModel,
-                                  configuration: Configuration,
-                                  ws: WSClient,
+                                  bridgeOutputs: models.BridgeOutputs,
                         liveHooks: live.LiveHooks,
                         liveMonitor: live.LiveMonitorRef,
                         stats: live.ConnectionStats) extends AbstractController(cc)  with I18nSupport with Logging {
@@ -47,12 +43,6 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   implicit val ec = defaultExecutionContext
 
   private val db = dbConfig.db
-  private val fileserverUrl = configuration.get[String]("fileserver.url")
-  private val shortn = configuration.get[String]("fileserver.shortn")
-
-  private val fileserverBase = fileserverUrl.stripSuffix("fs/")
-
-  logger.info(s"fileserverBase: $fileserverBase")
 
   import org.stingray.contester.dbmodel.SlickModel
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -242,42 +232,81 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
       case None => Future.successful(None)
     }
 
+  private def resolveOwnedTestingId(submitId: Int, testing: Option[Long]): Future[Option[Long]] =
+    testing match {
+      case Some(tid) if tid <= 0 => Future.successful(None)
+      case Some(tid) =>
+        db.run(SlickModel.testings.filter(t => t.id === tid && t.submit === submitId.toLong).map(_.id).take(1).result.headOption)
+      case None =>
+        val q = for {
+          s <- SlickModel.submits if s.id === submitId.toLong
+          t <- SlickModel.testings if s.testingID === t.id
+        } yield t.id
+        db.run(q.take(1).result.headOption)
+    }
+
   def showSubmit(contestId: Int, submitId: Int, testing: Option[Long]) = silhouette.SecuredAction(canSeeSubmit(submitId)).async { implicit request => withRounds {
     getSubmitAtTesting(submitId, testing).flatMap {
       case Some((submit, viewed)) =>
-        val outputsF = viewed.map { tid =>
-          getTestingByID(tid.toInt).flatMap {
-            case Some(_) =>
-              Outputs.getAllAssets2(ws, fileserverBase, shortn, submit.fsub.submit.submitId.id, tid.toInt)
-            case None => Future.successful(Map[Int, ResultAssets]())
-          }
-        }.getOrElse(Future.successful(Map[Int, ResultAssets]()))
+        val fetchF: Future[ArtifactFetch[TestingAssets]] = viewed match {
+          case Some(tid) => bridgeOutputs.getAllAssets(tid)
+          case None => Future.successful(FetchUnconfigured)
+        }
         val rowsF = viewed.map(Submits.loadTestRows(db, _, request2Messages(request))).getOrElse(Future.successful(Nil))
-        outputsF.zip(getSelectedContests(contestId, request.identity))
+        fetchF.zip(getSelectedContests(contestId, request.identity))
           .zip(AdminSubmits.runHistory(db, submitId, submit.fsub.submit.testingId.map(_.toLong), Some(request2Messages(request)))).zip(rowsF).map {
-          case (((outputs, contest), runs), rows) =>
-            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows))
+          case (((fetch, contest), runs), rows) =>
+            val (outputs, outputsError): (Map[Int, ResultAssets], Option[String]) = fetch match {
+              case FetchOk(ta) =>
+                val withCompile = ta.compile match {
+                  case Some(c) if !ta.tests.contains(0) =>
+                    ta.tests + (0 -> ResultAssets(0, None, None, None, c.stdout, c.stderr, None, None))
+                  case _ => ta.tests
+                }
+                (withCompile, None)
+              case FetchUnconfigured =>
+                (Map.empty, None)
+              case FetchFailed(reason) =>
+                (Map.empty, Some(reason))
+            }
+            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows, outputsError))
         }
       case None =>
         Future.successful(NotFound)
     }
   }}
 
-  def downloadArchiveSubmit(contestId: Int, submitId: Int) = silhouette.SecuredAction(canSeeSubmit(submitId)).async { implicit request =>
-    val q = for {
-      s <- SlickModel.submits if s.id === submitId.toLong
-      t <- SlickModel.testings if s.testingID === t.id
-    } yield t.id
-
-    db.run(q.take(1).result.headOption).map {
-        case Some(testingID) =>
-          // The bridge's /fs2/ proxy finds the archive by the testing id alone; no problem prefix is needed.
-          val downloadLoc = s"/fs2/?contest=$shortn&submit=${submitId}&testing=${testingID}"
-          logger.trace(s"download: $downloadLoc")
-          Ok("download").as("application/zip").withHeaders("X-Accel-Redirect" -> downloadLoc)
-        case None => NotFound
+  def downloadArchiveSubmit(contestId: Int, submitId: Int, testing: Option[Long] = None) =
+    silhouette.SecuredAction(canSeeSubmit(submitId)).async { implicit request =>
+      resolveOwnedTestingId(submitId, testing).flatMap {
+        case Some(tid) => bridgeOutputs.streamArchive(tid)
+        case None => Future.successful(NotFound)
+      }
     }
-  }
+
+  def showTaskArtifact(contestId: Int, submitId: Int, kind: String, testing: Option[Long] = None, download: Boolean = false) =
+    silhouette.SecuredAction(canSeeSubmit(submitId)).async { implicit request =>
+      if (!Outputs.TaskArtifactKinds.contains(kind)) {
+        Future.successful(BadRequest)
+      } else {
+        resolveOwnedTestingId(submitId, testing).flatMap {
+          case Some(tid) => bridgeOutputs.streamTaskArtifact(tid, kind, download)
+          case None => Future.successful(NotFound)
+        }
+      }
+    }
+
+  def showTestArtifact(contestId: Int, submitId: Int, testNo: Int, kind: String, testing: Option[Long] = None, download: Boolean = false) =
+    silhouette.SecuredAction(canSeeSubmit(submitId)).async { implicit request =>
+      if (testNo <= 0 || !Outputs.TestArtifactKinds.contains(kind)) {
+        Future.successful(BadRequest)
+      } else {
+        resolveOwnedTestingId(submitId, testing).flatMap {
+          case Some(tid) => bridgeOutputs.streamTestArtifact(tid, testNo, kind, download)
+          case None => Future.successful(NotFound)
+        }
+      }
+    }
 
   def showQandA(contestId: Int) = silhouette.SecuredAction(AdminPermissions.withSpectate(contestId)).async { implicit request => withRounds {
     db.run(SlickModel.getClarificationsForContest(contestId).result)

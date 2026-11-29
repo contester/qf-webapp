@@ -1,20 +1,15 @@
 package controllers
 
-import java.nio.charset.StandardCharsets
-
 import actors.StatusActor
 import com.mohiva.play.silhouette.api.{Authorization, Silhouette}
 import com.mohiva.play.silhouette.impl.authenticators.SessionAuthenticator
 import models._
-import org.apache.commons.io.FileUtils
 import play.api.data.Form
 import play.api.data.Forms._
 import play.api.http.ContentTypes
 import play.api.i18n.I18nSupport
-import play.api.libs.json._
-import play.api.libs.ws.WSClient
 import play.api.mvc._
-import play.api.{Configuration, Logger, Logging}
+import play.api.Logging
 import slick.basic.DatabaseConfig
 import slick.jdbc.JdbcProfile
 import utils.FormUtil
@@ -31,15 +26,12 @@ class Application (cc: ControllerComponents,
                              dbConfig: DatabaseConfig[JdbcProfile],
                              monitorModel: Monitor,
                             statusActorModel: StatusActorModel,
-                            configuration: Configuration,
+                            bridgeOutputs: models.BridgeOutputs,
                             liveHooks: live.LiveHooks,
                             liveMonitor: live.LiveMonitorRef,
-                            stats: live.ConnectionStats,
-                            ws: WSClient) extends AbstractController(cc) with I18nSupport with Logging {
+                            stats: live.ConnectionStats) extends AbstractController(cc) with I18nSupport with Logging {
 
   private val db = dbConfig.db
-  private val fileserverBaseOpt = configuration.getOptional[String]("fileserver.url").map(_.stripSuffix("fs/"))
-  private val shortn = configuration.getOptional[String]("fileserver.shortn").getOrElse("")
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
   import org.stingray.contester.dbmodel._
 
@@ -169,10 +161,9 @@ class Application (cc: ControllerComponents,
     Submits.getSubmitById(db, submitId).flatMap {
       case Some(sub) =>
         val compileF: Future[Option[CompileOutput]] = (for {
-          base <- fileserverBaseOpt
           tid <- sub.fsub.submit.testingId
           if sub.fsub.details.exists(d => d.test == 0 && !d.success)
-        } yield Outputs.getCompileAssets(ws, base, shortn, submitId, tid)).getOrElse(Future.successful(None))
+        } yield bridgeOutputs.getCompileAssets(tid.toLong)).getOrElse(Future.successful(None))
         val rowsF = sub.fsub.submit.testingId.map(t => Submits.loadTestRows(db, t.toLong, request2Messages(request))).getOrElse(Future.successful(Nil))
         compileF.zip(rowsF).map { case (compileOut, rows) =>
           Ok(html.showsubmit(request.identity, Some(sub), rows, compileOut)).withHeaders(LiveStreams.pageHeaders: _*)

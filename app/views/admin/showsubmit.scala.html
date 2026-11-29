@@ -1,4 +1,4 @@
-@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView])(implicit request: RequestHeader, messages: Messages)
+@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView], outputsError: Option[String] = None)(implicit request: RequestHeader, messages: Messages)
 
 @fmt(d: org.joda.time.DateTime) = @{d.withZone(org.joda.time.DateTimeZone.getDefault).toString("yyyy-MM-dd HH:mm:ss.SSS")}
 
@@ -10,14 +10,45 @@
 </div>
 }
 
-@import protos.Assets.Asset
+@import models.Asset
 
-@fscontent(name: String, co: Option[Asset]) = {
+@fscontent(name: String, co: Option[Asset], rawUrl: Option[Call] = None, downloadUrl: Option[Call] = None) = {
     @for(c <- co) {
         <div class="panel panel-default">
-            <div class="panel-heading"><h3 class="panel-title">@name (@messages("admin.submit.bytes", c.originalSize.toString))@if(c.truncated) { @messages("admin.submit.truncated") }</h3></div>
-            <div class="panel-body nopadding"><pre class="nopadding">@c.data.toStringUtf8</pre></div>
+            <div class="panel-heading">
+                <h3 class="panel-title">@name (@messages("admin.submit.bytes", c.originalSize.toString))@if(c.truncated) { @messages("admin.submit.truncated") }
+                    @if(rawUrl.isDefined || downloadUrl.isDefined) {
+                        <span class="pull-right">
+                            @for(u <- rawUrl) { <a href="@u">@messages("admin.submit.raw")</a> }
+                            @for(u <- downloadUrl) { <a href="@u">@messages("admin.submit.download")</a> }
+                        </span>
+                    }
+                </h3>
+            </div>
+            <div class="panel-body nopadding"><pre class="nopadding">@c.textUtf8</pre></div>
         </div>
+    }
+}
+
+@taskArtifactPanel(name: String, co: Option[Asset], kind: String) = {
+    @defining(sub.fsub.submit.submitId) { subId =>
+        @fscontent(
+            name,
+            co,
+            Some(routes.AdminApplication.showTaskArtifact(subId.contestId, subId.id, kind, viewed, download = false)),
+            Some(routes.AdminApplication.showTaskArtifact(subId.contestId, subId.id, kind, viewed, download = true))
+        )
+    }
+}
+
+@testArtifactPanel(name: String, co: Option[Asset], testNo: Int, kind: String) = {
+    @defining(sub.fsub.submit.submitId) { subId =>
+        @fscontent(
+            name,
+            co,
+            Some(routes.AdminApplication.showTestArtifact(subId.contestId, subId.id, testNo, kind, viewed, download = false)),
+            Some(routes.AdminApplication.showTestArtifact(subId.contestId, subId.id, testNo, kind, viewed, download = true))
+        )
     }
 }
 
@@ -28,6 +59,10 @@
 
 @adminmain(tab = "", contest = contest) {
 
+@for(err <- outputsError) {
+<div class="alert alert-warning" role="alert">@messages("admin.submit.outputsUnavailable", err)</div>
+}
+
 @panel(messages("admin.submit.heading")) {
     @defining(sub.fsub.submit.submitId) { subId =>
         <p>@messages("admin.submit.problem", subId.problem.id)</p>
@@ -36,7 +71,7 @@
         @defining(subId.arrived) { arrived =>
             <p>@messages("admin.submit.arrivedAt", fmt(arrived.timestamp), arrived.asString)</p>
         }
-    <a href="@routes.AdminApplication.downloadArchiveSubmit(subId.contestId, subId.id)">@messages("admin.submit.download")</a>
+    <a href="@routes.AdminApplication.downloadArchiveSubmit(subId.contestId, subId.id, viewed)">@messages("admin.submit.download")</a>
     }
 }
 
@@ -73,8 +108,8 @@
             @panel(messages("label.compile"), "info") {
                 @details(s, messages("admin.submit.ofCompiler"))
                 @for(out <- outputs.get(0)) {
-                    @fscontent(messages("label.output"), out.testerOutput)
-                    @fscontent(messages("admin.submit.stderr"), out.testerError)
+                    @taskArtifactPanel(messages("label.output"), out.testerOutput, "compile_stdout")
+                    @taskArtifactPanel(messages("admin.submit.stderr"), out.testerError, "compile_stderr")
                 }
             }
         }
@@ -82,12 +117,13 @@
         @panel(messages("admin.submit.testTitle", s.test.toString), "primary") {
             @details(s, messages("admin.submit.ofChecker"))
             @for(out <- outputs.get(s.test)) {
-                @fscontent(messages("label.input"), out.input)
-                @fscontent(messages("label.output"), out.output)
-                @fscontent(messages("admin.submit.solutionStderr"), out.solutionStderr)
-                @fscontent(messages("admin.submit.juryAnswer"), out.answer)
-                @fscontent(messages("admin.submit.checkerComment"), out.testerOutput)
-                @fscontent(messages("admin.submit.checkerStderr"), out.testerError)
+                @testArtifactPanel(messages("label.input"), out.input, s.test, "input")
+                @testArtifactPanel(messages("label.output"), out.output, s.test, "output")
+                @testArtifactPanel(messages("admin.submit.solutionStderr"), out.solutionStderr, s.test, "stderr")
+                @testArtifactPanel(messages("admin.submit.juryAnswer"), out.answer, s.test, "answer")
+                @testArtifactPanel(messages("admin.submit.checkerComment"), out.testerOutput, s.test, "tester_out")
+                @testArtifactPanel(messages("admin.submit.checkerStderr"), out.testerError, s.test, "tester_err")
+                @testArtifactPanel(messages("admin.submit.interactorStderr"), out.interactorError, s.test, "interactor_err")
             }
         }
     }
