@@ -106,6 +106,7 @@ case class Team(participantId: Int, number: Int, name: String, school: String, c
 
   def schoolWithCity: String = s"$school, $city"
   def teamFullName: String = s"$number. $name ($schoolWithCity)"
+  def teamDisplayName: String = s"$name ($schoolWithCity)"
 
   // Legacy accessors for the board views, until the scoreboard rewrite.
   def teamNum: Int = number

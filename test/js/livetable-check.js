@@ -37,7 +37,7 @@ assert(!teamsOnlyHtml.includes('points-cell'));
 const problems = [{id: 'A', name: 'a', max: '10'}, {id: 'B', name: 'b', max: '20'}];
 const row = {team: 2, number: 7, name: 'N', school: 'S, C', place: 3, total: '5', cells: {B: {n: 1, f: false, p: 0, b: '5'}}};
 const expectedRow =
-  '<tr data-team="2"><th scope="row">3</th><td>7</td><td>N<br/><small>S, C</small></td>' +
+  '<tr data-team="2"><th scope="row">3</th><td>N<br/><small>S, C</small></td>' +
   '<td class="text-center"><strong>5</strong></td>' +
   '<td class="text-center points-cell"></td>' +
   '<td class="text-center points-cell">5</td></tr>';
@@ -52,7 +52,7 @@ const edgeRow = {team: 2, number: 7, name: 'N', school: 'S, C', place: 3, total:
   B: {n: 1, f: false, p: 0}
 }};
 assert.strictEqual(ctx.liveRowHtml(problems, edgeRow),
-  '<tr data-team="2"><th scope="row">3</th><td>7</td><td>N<br/><small>S, C</small></td>' +
+  '<tr data-team="2"><th scope="row">3</th><td>N<br/><small>S, C</small></td>' +
   '<td class="text-center"><strong>0</strong></td>' +
   '<td class="text-center points-cell"><span class="text-warning">?1</span></td>' +
   '<td class="text-center points-cell">0</td></tr>');

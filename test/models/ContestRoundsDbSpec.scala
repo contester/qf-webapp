@@ -153,6 +153,7 @@ class TeamNamesSpec extends AnyFunSuite {
 
   test("the full name has the number, the name and the school with its city") {
     assert(team.teamFullName == "12. Ivan Petrov (School 1, Tomsk)")
+    assert(team.teamDisplayName == "Ivan Petrov (School 1, Tomsk)")
   }
 
   test("disqualified is not rated and on no board; not rated stays on the board") {

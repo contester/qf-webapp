@@ -33,6 +33,7 @@ class MonitorTableViewSpec extends AnyFunSuite {
       "20 баллов", "25 баллов", "Место", "Итого", "Участник"))
       assert(h.contains(t), t)
     assert(!h.contains("Команда") && !h.contains("—") && !h.contains("из 20") && !h.contains("из 25") && !h.contains("text-muted"))
+    assert(!h.contains("<th>№</th>") && !h.contains("<td>7</td>") && !h.contains("<td>8</td>"))
     assert(!h.contains("Alpha (20)") && !h.contains("(20)") && !h.contains("(25)"))
     assert(h.contains("""<strong>0</strong></td><td class="text-center points-cell"></td><td class="text-center points-cell">0</td>""".replace("</td><td", "</td>\n        <td")) ||
       (h.contains("""<td class="text-center points-cell"></td>""") && h.contains("""<td class="text-center points-cell">0</td>""")))

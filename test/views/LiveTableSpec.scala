@@ -45,6 +45,7 @@ class LiveTableSpec extends AnyFunSuite {
     assert(h.contains("""title="Alpha&#x27;s"""") && h.contains("10 баллов"))
     assert(h.contains("""title="B&amp;B"""") && h.contains("2.5 балла"))
     assert(!h.contains("—") && !h.contains("из 10") && !h.contains("text-muted"))
+    assert(!h.contains("<th>№</th>"))
 
     val edgeBoard = LiveBoard.build(
       Seq(ProblemColumn("A", "A", 10), ProblemColumn("B", "B", 10), ProblemColumn("C", "C", 10)),
@@ -90,5 +91,16 @@ class LiveTableSpec extends AnyFunSuite {
     assert(page.contains("""<tr data-team="2" class="info">"""))
     assert(page.contains("tr.info > td.full-score"))
     assert(page.contains("vertical-align: middle"))
+  }
+
+  test("contestteaminfo shows the participant display name without the number") {
+    val contest = Contest(1, "R", org.joda.time.DateTime.now.minusHours(1),
+      org.joda.time.DateTime.now.plusHours(1), None, 1)
+    val team = LiveTableFixture.teams(1)
+    val loggedIn = LoggedInTeam("u2", contest, team, Nil)
+    val body = html.contestteaminfo(loggedIn).body
+    assert(body.contains("Beta&#x27;s (School 2, City)"))
+    assert(!body.contains("5. "))
+    assert(!body.contains(team.teamFullName))
   }
 }
