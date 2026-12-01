@@ -29,6 +29,27 @@ object I18nDefaults {
   def resolveLangs(configured: play.api.i18n.Langs): play.api.i18n.Langs =
     if (configured.availables.nonEmpty) configured
     else new play.api.i18n.DefaultLangs(Seq(DefaultLang))
+
+  private def isReferenceOrigin(origin: com.typesafe.config.ConfigOrigin): Boolean = {
+    val res = Option(origin.resource()).getOrElse("")
+    val url = Option(origin.url()).map(_.toString).getOrElse("")
+    res == "reference.conf" || res.endsWith("/reference.conf") ||
+      url.endsWith("!/reference.conf") || url.endsWith("/reference.conf")
+  }
+
+  private def isExplicit(configuration: Configuration, key: String): Boolean =
+    configuration.underlying.hasPath(key) &&
+      !isReferenceOrigin(configuration.underlying.getValue(key).origin())
+
+  /**
+    * Resolves supported languages from configuration, ignoring `reference.conf` defaults (such as
+    * Silhouette's `play.i18n.langs = ["en", "en-US"]`) unless explicitly overridden.
+    */
+  def resolveLangs(configuration: Configuration): play.api.i18n.Langs =
+    if (isExplicit(configuration, "play.i18n.langs") || isExplicit(configuration, "application.langs"))
+      resolveLangs(new play.api.i18n.DefaultLangsProvider(configuration).get)
+    else
+      new play.api.i18n.DefaultLangs(Seq(DefaultLang))
 }
 
 class MyApplicationLoader extends ApplicationLoader {
@@ -93,8 +114,7 @@ class MyComponents(context: ApplicationLoader.Context)
     * `conf/messages.ru` regardless of the browser's Accept-Language header. A deployment can override this with
     * `play.i18n.langs` (e.g. `["en"]` for an English contest).
     */
-  override lazy val langs: play.api.i18n.Langs = I18nDefaults.resolveLangs(
-    new play.api.i18n.DefaultLangsProvider(configuration).get)
+  override lazy val langs: play.api.i18n.Langs = I18nDefaults.resolveLangs(configuration)
   lazy val defaultMessages: play.api.i18n.Messages = messagesApi.preferred(langs.availables)
 
   lazy val envBanner: Option[String] = utils.EnvBanner.fromConfig(configuration)

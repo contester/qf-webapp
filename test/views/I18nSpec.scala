@@ -6,6 +6,7 @@ import models._
 import org.joda.time.DateTime
 import org.scalatest.funsuite.AnyFunSuite
 import org.stingray.contester.dbmodel._
+import play.api.{Configuration, Environment}
 import play.api.data.Form
 import play.api.data.Forms._
 import play.api.http.HttpConfiguration
@@ -77,16 +78,38 @@ class I18nSpec extends AnyFunSuite {
     }
   }
 
-  private def resolveLangs(configured: Langs): Langs = {
+  private def callResolveLangs[A <: AnyRef](paramType: Class[A], arg: A): Langs = {
     val cls = Class.forName("I18nDefaults$")
     val inst = cls.getField("MODULE$").get(null)
-    cls.getMethod("resolveLangs", classOf[Langs]).invoke(inst, configured).asInstanceOf[Langs]
+    cls.getMethod("resolveLangs", paramType).invoke(inst, arg).asInstanceOf[Langs]
   }
+
+  private def resolveLangs(configured: Langs): Langs =
+    callResolveLangs(classOf[Langs], configured)
+
+  private def resolveLangs(configuration: Configuration): Langs =
+    callResolveLangs(classOf[Configuration], configuration)
 
   test("I18nDefaults.resolveLangs defaults to Russian when unconfigured and respects explicit configuration") {
     assert(resolveLangs(new DefaultLangs(Nil)).availables == Seq(Lang("ru")))
     val explicit = new DefaultLangs(Seq(Lang("en")))
     assert(resolveLangs(explicit).availables == Seq(Lang("en")))
+  }
+
+  test("I18nDefaults.resolveLangs(Configuration) ignores reference.conf defaults and respects explicit settings") {
+    val env = Environment.simple()
+    val unconfigured = Configuration.load(env)
+    assert(new DefaultLangsProvider(unconfigured).get.availables.nonEmpty)
+    assert(resolveLangs(unconfigured).availables == Seq(Lang("ru")))
+
+    val singleEn = Configuration.load(env, Map("play.i18n.langs" -> Seq("en").asJava))
+    assert(resolveLangs(singleEn).availables == Seq(Lang("en")))
+
+    val multi = Configuration.load(env, Map("play.i18n.langs" -> Seq("en", "ru").asJava))
+    assert(resolveLangs(multi).availables == Seq(Lang("en"), Lang("ru")))
+
+    val empty = Configuration.load(env, Map("play.i18n.langs" -> Seq.empty[String].asJava))
+    assert(resolveLangs(empty).availables == Seq(Lang("ru")))
   }
 
   test("with default Russian langs, Accept-Language: en-US still resolves to Russian") {
