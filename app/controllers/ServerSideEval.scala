@@ -32,7 +32,8 @@ import com.github.nscala_time.time.Imports.DateTime
 
 class ServerSideEval (cc: ControllerComponents,
                       silhouette: Silhouette[TeamsEnv],
-                      dbConfig: DatabaseConfig[JdbcProfile]
+                      dbConfig: DatabaseConfig[JdbcProfile],
+                      activityTracker: ActivityTracker
                       ) extends AbstractController(cc) with I18nSupport with Logging {
   private[this] val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -89,7 +90,9 @@ class ServerSideEval (cc: ControllerComponents,
             // Same checks as a submit (the round runs now, the language is the round season's, the credential is
             // active); a refusal is a form error, not a 500.
             Submits.insertCustomTest(db, request.identity, submitData.compiler, solutionBytes, dataBytes, DateTime.now).flatMap {
-              case Right(_) => Future.successful(Redirect(routes.ServerSideEval.index))
+              case Right(evalId) =>
+                activityTracker.recordCustomTest(request.identity, evalId)(request)
+                Future.successful(Redirect(routes.ServerSideEval.index))
               case Left(e) =>
                 getEvalForm(request.identity, compilers, SubmitErrors.withError(serverSideForm.fill(submitData), e)).map(BadRequest(_))
             }

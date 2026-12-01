@@ -1,4 +1,4 @@
-import com.mohiva.play.silhouette.api.{Environment, EventBus, Silhouette, SilhouetteProvider}
+import com.mohiva.play.silhouette.api.{AuthenticatedEvent, Environment, EventBus, Silhouette, SilhouetteProvider}
 import com.mohiva.play.silhouette.api.actions._
 import com.mohiva.play.silhouette.api.crypto.{Base64AuthenticatorEncoder, CrypterAuthenticatorEncoder}
 import com.mohiva.play.silhouette.api.services.{AuthenticatorService, IdentityService}
@@ -100,7 +100,7 @@ class MyComponents(context: ApplicationLoader.Context)
   lazy val envBanner: Option[String] = utils.EnvBanner.fromConfig(configuration)
 
   override def httpFilters: Seq[play.api.mvc.EssentialFilter] =
-    new utils.EnvBannerFilter(envBanner) +: super.httpFilters
+    new utils.DeviceIdFilter()(executionContext) +: new utils.EnvBannerFilter(envBanner) +: super.httpFilters
 
   lazy val clock = wire[Clock]
   lazy val authenticatorDecoder = wire[Base64AuthenticatorEncoder]
@@ -145,6 +145,8 @@ class MyComponents(context: ApplicationLoader.Context)
   }
 
   lazy val dbConfig: DatabaseConfig[JdbcProfile] = slickApi.dbConfig[JdbcProfile](DbName("default"))
+
+  lazy val activityTracker: ActivityTracker = wire[ActivityTracker]
 
   lazy val bridgeOutputs: models.BridgeOutputs =
     models.BridgeOutputs.fromConfig(configuration, wsClient)(executionContext, materializer)
@@ -203,4 +205,6 @@ class MyComponents(context: ApplicationLoader.Context)
   liveMonitor
   // Listen from the start. The actor system stops with the application, and the listener's postStop closes its connection.
   notifyListener
+  // Record authenticated participant requests (session touches, IP/device changes, SSE connects).
+  eventBus.subscribe(activityTracker.actor, classOf[AuthenticatedEvent[_]])
 }

@@ -1,4 +1,4 @@
-@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView], outputsError: Option[String] = None)(implicit request: RequestHeader, messages: Messages)
+@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView], outputsError: Option[String] = None, meta: Option[AdminSubmitMeta] = None)(implicit request: RequestHeader, messages: Messages)
 
 @fmt(d: org.joda.time.DateTime) = @{d.withZone(org.joda.time.DateTimeZone.getDefault).toString("yyyy-MM-dd HH:mm:ss.SSS")}
 
@@ -72,6 +72,16 @@
             <p>@messages("admin.submit.arrivedAt", fmt(arrived.timestamp), arrived.asString)</p>
         }
     <a href="@routes.AdminApplication.downloadArchiveSubmit(subId.contestId, subId.id, viewed)">@messages("admin.submit.download")</a>
+    }
+    @for(m <- meta) {
+        <hr/>
+        <p><b>@messages("admin.submit.originHeading"):</b>
+            @for(ip <- m.remoteAddr) { @messages("admin.submit.originIp"): <code>@ip</code> }
+            @messages("admin.submit.originClient"): @m.osBrowser
+            @for(d <- m.deviceShort) { <span class="label label-default">@messages("admin.submit.originDevice"): #@d</span> }
+            @for(s <- m.sessionShort) { <span class="label label-default">@messages("admin.submit.originSession"): #@s</span> }
+            @for(lbl <- m.methodLabel) { @messages("admin.submit.originMethod"): @lbl }
+        </p>
     }
 }
 

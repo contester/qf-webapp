@@ -238,7 +238,7 @@ object Submits {
     val roundId = team.contest.id
     val participantId = team.team.id
     val addr = remoteAddr.flatMap { a =>
-      val parsed = scala.util.Try(com.github.tminglei.slickpg.InetString(a)).toOption
+      val parsed = utils.ClientAddr.parseInet(a)
       if (parsed.isEmpty) play.api.Logger("models.Submits").warn(s"unparsable remote address '$a' of team $participantId stored as NULL")
       parsed
     }

@@ -1,6 +1,7 @@
 package org.stingray.contester.dbmodel
 
 import java.nio.charset.Charset
+import java.util.UUID
 
 import com.github.nscala_time.time.Imports._
 import com.github.tminglei.slickpg.InetString
@@ -628,4 +629,111 @@ object SlickModel {
   }
 
   val admins = TableQuery[Admins]
+
+  // ---- anticheat telemetry (migration 00015) ----
+
+  case class ParticipantSessionRow(
+    sessionId: UUID,
+    seasonId: Int,
+    roundId: Int,
+    participantId: Int,
+    deviceId: Option[UUID],
+    lastDeviceId: Option[UUID],
+    initialRemoteAddr: Option[InetString],
+    lastRemoteAddr: Option[InetString],
+    userAgent: String,
+    startedAt: DateTime,
+    lastSeenAt: DateTime,
+    endedAt: Option[DateTime],
+    ipChangeCount: Int,
+    deviceChangeCount: Int
+  )
+
+  case class ParticipantSessions(tag: Tag) extends Table[ParticipantSessionRow](tag, "participant_sessions") {
+    def sessionId = column[UUID]("session_id", O.PrimaryKey)
+    def seasonId = column[Int]("season_id")
+    def roundId = column[Int]("round_id")
+    def participantId = column[Int]("participant_id")
+    def deviceId = column[Option[UUID]]("device_id")
+    def lastDeviceId = column[Option[UUID]]("last_device_id")
+    def initialRemoteAddr = column[Option[InetString]]("initial_remote_addr")
+    def lastRemoteAddr = column[Option[InetString]]("last_remote_addr")
+    def userAgent = column[String]("user_agent")
+    def startedAt = column[DateTime]("started_at")
+    def lastSeenAt = column[DateTime]("last_seen_at")
+    def endedAt = column[Option[DateTime]]("ended_at")
+    def ipChangeCount = column[Int]("ip_change_count")
+    def deviceChangeCount = column[Int]("device_change_count")
+
+    override def * = (
+      sessionId, seasonId, roundId, participantId, deviceId, lastDeviceId,
+      initialRemoteAddr, lastRemoteAddr, userAgent, startedAt, lastSeenAt, endedAt,
+      ipChangeCount, deviceChangeCount
+    ) <> (ParticipantSessionRow.tupled, ParticipantSessionRow.unapply)
+  }
+
+  val participantSessions = TableQuery[ParticipantSessions]
+
+  case class ParticipantEventRow(
+    id: Long,
+    seasonId: Int,
+    roundId: Option[Int],
+    participantId: Option[Int],
+    loginInput: String,
+    eventType: String,
+    remoteAddr: Option[InetString],
+    deviceId: Option[UUID],
+    sessionId: Option[UUID],
+    userAgent: String,
+    refId: Option[Long],
+    createdAt: DateTime
+  )
+
+  case class ParticipantEvents(tag: Tag) extends Table[ParticipantEventRow](tag, "participant_events") {
+    def id = column[Long]("id", O.PrimaryKey, O.AutoInc)
+    def seasonId = column[Int]("season_id")
+    def roundId = column[Option[Int]]("round_id")
+    def participantId = column[Option[Int]]("participant_id")
+    def loginInput = column[String]("login_input")
+    def eventType = column[String]("event_type")
+    def remoteAddr = column[Option[InetString]]("remote_addr")
+    def deviceId = column[Option[UUID]]("device_id")
+    def sessionId = column[Option[UUID]]("session_id")
+    def userAgent = column[String]("user_agent")
+    def refId = column[Option[Long]]("ref_id")
+    def createdAt = column[DateTime]("created_at")
+
+    override def * = (
+      id, seasonId, roundId, participantId, loginInput, eventType,
+      remoteAddr, deviceId, sessionId, userAgent, refId, createdAt
+    ) <> (ParticipantEventRow.tupled, ParticipantEventRow.unapply)
+  }
+
+  val participantEvents = TableQuery[ParticipantEvents]
+
+  case class SubmitTelemetryRow(
+    submitId: Long,
+    deviceId: Option[UUID],
+    sessionId: Option[UUID],
+    userAgent: String,
+    submitMethod: String,
+    uploadFilename: String,
+    createdAt: DateTime
+  )
+
+  case class SubmitTelemetries(tag: Tag) extends Table[SubmitTelemetryRow](tag, "submit_telemetry") {
+    def submitId = column[Long]("submit_id", O.PrimaryKey)
+    def deviceId = column[Option[UUID]]("device_id")
+    def sessionId = column[Option[UUID]]("session_id")
+    def userAgent = column[String]("user_agent")
+    def submitMethod = column[String]("submit_method")
+    def uploadFilename = column[String]("upload_filename")
+    def createdAt = column[DateTime]("created_at")
+
+    override def * = (
+      submitId, deviceId, sessionId, userAgent, submitMethod, uploadFilename, createdAt
+    ) <> (SubmitTelemetryRow.tupled, SubmitTelemetryRow.unapply)
+  }
+
+  val submitTelemetry = TableQuery[SubmitTelemetries]
 }

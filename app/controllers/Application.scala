@@ -29,7 +29,8 @@ class Application (cc: ControllerComponents,
                             bridgeOutputs: models.BridgeOutputs,
                             liveHooks: live.LiveHooks,
                             liveMonitor: live.LiveMonitorRef,
-                            stats: live.ConnectionStats) extends AbstractController(cc) with I18nSupport with Logging {
+                            stats: live.ConnectionStats,
+                            activityTracker: ActivityTracker) extends AbstractController(cc) with I18nSupport with Logging {
 
   private val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -129,11 +130,18 @@ class Application (cc: ControllerComponents,
               Future.successful(SubmitOutcome.Rejected("submit.error.noSolution"): SubmitOutcome)
             } else {
               val now = org.joda.time.DateTime.now
+              val submitMethod = if (submitData.inline.nonEmpty) "inline" else "file"
+              val uploadFilename =
+                if (submitMethod == "file")
+                  request.body.file("file").map(f => utils.UserAgentSummary.sanitizeFilename(f.filename)).getOrElse("")
+                else ""
+              val remoteAddr = utils.ClientAddr.parseInet(request.remoteAddress).map(_.value)
               Submits.insert(db, request.identity, submitData.problem, submitData.compiler, solutionBytes,
-                Some(request.remoteAddress), now).map { res =>
+                remoteAddr, now).map { res =>
                 res.foreach { id =>
                   logger.info(s"Inserted submit id: $id")
                   liveArrived(request.identity, id, submitData.problem, now)
+                  activityTracker.recordSubmit(request.identity, id, submitMethod, uploadFilename)(request)
                 }
                 SubmitOutcome.of(res)
               }

@@ -21,7 +21,8 @@ case class ClarificationReqData(problem: String, text: String)
 class QandA (cc: ControllerComponents,
              silhouette: Silhouette[TeamsEnv],
              dbConfig: DatabaseConfig[JdbcProfile],
-                       statusActorModel: StatusActorModel) extends AbstractController(cc) with I18nSupport {
+             statusActorModel: StatusActorModel,
+             activityTracker: ActivityTracker) extends AbstractController(cc) with I18nSupport {
   private val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
   import org.stingray.contester.dbmodel.SlickModel
@@ -64,6 +65,7 @@ class QandA (cc: ControllerComponents,
 
         db.run(q).map { clrId =>
           statusActorModel.statusActor ! ClarificationRequested(request.identity.contest.id, clrId)
+          activityTracker.recordClarification(request.identity, clrId)(request)
           Redirect(routes.QandA.index)
         }
       }

@@ -1,5 +1,7 @@
 package models
 
+import java.util.UUID
+
 import com.mohiva.play.silhouette.api.{Identity, LoginInfo, Provider}
 import com.mohiva.play.silhouette.api.services.IdentityService
 import com.mohiva.play.silhouette.api.util.Credentials
@@ -20,18 +22,28 @@ class TeamsServiceImpl(dbConfig: DatabaseConfig[JdbcProfile])(implicit val ec: E
     Users.resolve(dbConfig.db, loginInfo.providerKey)
 }
 
-case class LoggedInTeam(username: String, contest: Contest, team: Team, einfo: Seq[Extrainfo]) extends Identity {
-  /** The session key: the credential, "<round id>:<participant id>". A login string is not unambiguous across rounds. */
-  def sessionKey: String = LoggedInTeam.key(contest.id, team.id)
+case class LoggedInTeam(username: String, contest: Contest, team: Team, einfo: Seq[Extrainfo], sessionId: Option[UUID] = None) extends Identity {
+  /** The session key: `<round id>:<participant id>` or `<round id>:<participant id>:<session id>`. */
+  def sessionKey: String = sessionId.fold(LoggedInTeam.key(contest.id, team.id))(LoggedInTeam.key(contest.id, team.id, _))
 }
 
 object LoggedInTeam {
   def key(roundId: Int, participantId: Int): String = s"$roundId:$participantId"
 
-  def parseKey(s: String): Option[(Int, Int)] = s.split(':') match {
-    case Array(r, p) => scala.util.Try((r.toInt, p.toInt)).toOption
-    case _ => None
-  }
+  def key(roundId: Int, participantId: Int, sessionId: UUID): String = s"$roundId:$participantId:$sessionId"
+
+  def parseKey(s: String): Option[(Int, Int, Option[UUID])] =
+    if (s == null) None
+    else s.split(":", -1) match {
+      case Array(r, p) =>
+        scala.util.Try((r.toInt, p.toInt)).toOption.map { case (ri, pi) => (ri, pi, None) }
+      case Array(r, p, u) =>
+        for {
+          (ri, pi) <- scala.util.Try((r.toInt, p.toInt)).toOption
+          uuid <- utils.DeviceId.parseUuid(u)
+        } yield (ri, pi, Some(uuid))
+      case _ => None
+    }
 }
 
 trait OneUserProvider extends Provider {
@@ -89,15 +101,15 @@ object Users {
         None
     }
 
-  /** Resolves a session key ("<round id>:<participant id>"); a deactivated or deleted credential no longer resolves. */
+  /** Resolves a session key ("<round id>:<participant id>[:<session uuid>]"); a deactivated or deleted credential no longer resolves. */
   def resolve(db: JdbcBackend#DatabaseDef, key: String)(implicit ec: ExecutionContext): Future[Option[LoggedInTeam]] =
     LoggedInTeam.parseKey(key) match {
       case None => Future.successful(None)
-      case Some((roundId, participantId)) =>
+      case Some((roundId, participantId, sessionId)) =>
         db.run(resolveQuery(roundId, participantId)).flatMap { opt =>
           opt.map(x => toLoginInfo(SlickModel.toLoggedInTeam0(x))).map { lt =>
             db.run(extraInfoQuery(lt.contest.id)).map { einfo =>
-              Some(LoggedInTeam(lt.username, lt.contest, lt.team, einfo))
+              Some(LoggedInTeam(lt.username, lt.contest, lt.team, einfo, sessionId))
             }
           }.getOrElse(Future.successful(None))
         }

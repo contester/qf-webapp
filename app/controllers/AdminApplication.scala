@@ -253,9 +253,10 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
           case None => Future.successful(FetchUnconfigured)
         }
         val rowsF = viewed.map(Submits.loadTestRows(db, _, request2Messages(request))).getOrElse(Future.successful(Nil))
+        val metaF = AdminSubmits.metaById(db, submitId.toLong)
         fetchF.zip(getSelectedContests(contestId, request.identity))
-          .zip(AdminSubmits.runHistory(db, submitId, submit.fsub.submit.testingId.map(_.toLong), Some(request2Messages(request)))).zip(rowsF).map {
-          case (((fetch, contest), runs), rows) =>
+          .zip(AdminSubmits.runHistory(db, submitId, submit.fsub.submit.testingId.map(_.toLong), Some(request2Messages(request)))).zip(rowsF).zip(metaF).map {
+          case ((((fetch, contest), runs), rows), meta) =>
             val (outputs, outputsError): (Map[Int, ResultAssets], Option[String]) = fetch match {
               case FetchOk(ta) =>
                 val withCompile = ta.compile match {
@@ -269,7 +270,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
               case FetchFailed(reason) =>
                 (Map.empty, Some(reason))
             }
-            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows, outputsError))
+            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows, outputsError, meta))
         }
       case None =>
         Future.successful(NotFound)

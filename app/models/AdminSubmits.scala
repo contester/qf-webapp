@@ -6,8 +6,26 @@ import slick.jdbc.JdbcBackend
 
 import scala.concurrent.{ExecutionContext, Future}
 
+/** Lightweight origin & telemetry metadata for a submit (from `submits.remote_addr` + `submit_telemetry`). */
+case class AdminSubmitMeta(
+  remoteAddr: Option[String],
+  osBrowser: String,
+  deviceShort: Option[String],
+  sessionShort: Option[String],
+  submitMethod: Option[String],
+  uploadFilename: Option[String]
+) {
+  def methodLabel(implicit messages: play.api.i18n.Messages): Option[String] =
+    submitMethod.map {
+      case "file" => uploadFilename.filter(_.nonEmpty).map(fn => messages("admin.submit.method.fileNamed", fn)).getOrElse(messages("admin.submit.method.file"))
+      case "inline" => messages("admin.submit.method.inline")
+      case other => other
+    }
+}
+
 /** One row of the admin status page. No per-test details: those are only needed on the submit page. */
-case class AdminSubmitRow(submit: Submit, result: SubmitResult, stats: SubmitStats, runs: Int)
+case class AdminSubmitRow(submit: Submit, result: SubmitResult, stats: SubmitStats, runs: Int,
+                          meta: Option[AdminSubmitMeta] = None)
 
 /**
  * A page of the admin status page, newest first. `older`/`newer` are the id cursors to pass as
@@ -80,18 +98,61 @@ object AdminSubmits {
         .as[(Long, Int)].map(_.toMap)
     }
 
-  /** The rows for the submits `shown` (newest first): their verdicts, the stats of their testings and the run counts. */
+  private def shortTag(uuid: Option[String]): Option[String] =
+    uuid.map(_.trim).filter(_.nonEmpty).map(_.take(8))
+
+  private[models] def toSubmitMeta(
+    remoteAddr: Option[String],
+    userAgent: String,
+    deviceId: Option[String],
+    sessionId: Option[String],
+    submitMethod: Option[String],
+    uploadFilename: Option[String]
+  ): Option[AdminSubmitMeta] = {
+    val ip = remoteAddr.map(_.trim).filter(_.nonEmpty)
+    val ua = Option(userAgent).getOrElse("").trim
+    val dev = shortTag(deviceId)
+    val sess = shortTag(sessionId)
+    val method = submitMethod.map(_.trim).filter(_.nonEmpty)
+    val filename = uploadFilename.map(_.trim).filter(_.nonEmpty)
+    if (ip.isEmpty && ua.isEmpty && dev.isEmpty && sess.isEmpty && method.isEmpty && filename.isEmpty) None
+    else Some(AdminSubmitMeta(ip, utils.UserAgentSummary.summarize(ua), dev, sess, method, filename))
+  }
+
+  private def metas(submitIds: Seq[Long])(implicit ec: ExecutionContext): DBIO[Map[Long, AdminSubmitMeta]] =
+    if (submitIds.isEmpty) DBIO.successful(Map.empty)
+    else {
+      val ids = submitIds.distinct.mkString(",") // Longs, nothing to escape
+      sql"""select s.id, host(s.remote_addr)::text, coalesce(st.user_agent, ''), st.device_id::text,
+                   st.session_id::text, st.submit_method, st.upload_filename
+              from submits s
+              left join submit_telemetry st on st.submit_id = s.id
+             where s.id in (#$ids)"""
+        .as[(Long, Option[String], String, Option[String], Option[String], Option[String], Option[String])]
+        .map(_.flatMap { case (id, ip, ua, did, sid, method, fn) =>
+          toSubmitMeta(ip, ua, did, sid, method, fn).map(id -> _)
+        }.toMap)
+    }
+
+  /** Origin and telemetry metadata for a single submit, if any telemetry or IP was recorded. */
+  def metaById(db: JdbcBackend#DatabaseDef, submitId: Long)(implicit ec: ExecutionContext): Future[Option[AdminSubmitMeta]] =
+    db.run(metas(Seq(submitId))).map(_.get(submitId))
+
+  /** The rows for the submits `shown` (newest first): their verdicts, stats, run counts and origin metadata. */
   private def describe(db: JdbcBackend#DatabaseDef, shown: Seq[Submit])(
     implicit ec: ExecutionContext): Future[Seq[AdminSubmitRow]] = {
     val testingIds = shown.flatMap(_.testingId.map(_.toLong))
+    val submitIds = shown.map(_.submitId.id.toLong)
 
-    db.run(aggregates(testingIds).zip(runCounts(shown.map(_.submitId.id.toLong)))).map { case (aggs, counts) =>
+    db.run(aggregates(testingIds).zip(runCounts(submitIds)).zip(metas(submitIds))).map { case ((aggs, counts), metaMap) =>
       shown.map { s =>
+        val sid = s.submitId.id.toLong
         val agg = s.testingId.flatMap(t => aggs.get(t.toLong))
         AdminSubmitRow(s,
           SubmitResult.fromSubmit(s),
           agg.map(_.stats).getOrElse(SubmitStats(TimeMs(0), Memory(0))),
-          counts.getOrElse(s.submitId.id.toLong, 0))
+          counts.getOrElse(sid, 0),
+          metaMap.get(sid))
       }
     }
   }

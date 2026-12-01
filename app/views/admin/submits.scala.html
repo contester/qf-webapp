@@ -30,7 +30,7 @@
 <table id="submits" class="table table-hover table-bordered table-responsive">
     <thead>
     <tr><th id="lastSubmitId">ID</th>@if(showRejudge){<th>@messages("admin.submits.rejudgeCol")</th>}<th>@messages("label.time")</th><th>@messages("label.team")</th><th>@messages("label.problem")</th><th>@messages("label.language")</th><th>@messages("label.verdict")</th>
-        <th>@messages("label.elapsedTime")</th><th>@messages("label.memory")</th><th>@messages("admin.submits.runs")</th></tr>
+        <th>@messages("label.elapsedTime")</th><th>@messages("label.memory")</th><th>@messages("admin.submits.runs")</th><th>@messages("admin.submits.originCol")</th></tr>
     </thead>
     <tbody>
     @for(s <- page.rows) {

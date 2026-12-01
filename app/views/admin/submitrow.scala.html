@@ -19,4 +19,5 @@
         @s.result.display
     </td>
     <td>@s.stats.timeMs</td><td>@s.stats.memory</td>
-    <td>@if(s.runs > 1){<a href="@routes.AdminApplication.showSubmit(s.submit.submitId.contestId, s.submit.submitId.id, None)#runs">×@s.runs</a>}</td></tr>
+    <td>@if(s.runs > 1){<a href="@routes.AdminApplication.showSubmit(s.submit.submitId.contestId, s.submit.submitId.id, None)#runs">×@s.runs</a>}</td>
+    @defining(s.meta.flatMap(_.remoteAddr)) { ipOpt =>@defining(s.meta.flatMap(_.methodLabel)) { methodOpt =><td>@if(ipOpt.isEmpty && methodOpt.isEmpty){<span class="text-muted">—</span>}else{@for(ip <- ipOpt){<span style="font-family: monospace;">@ip</span>}@if(ipOpt.isDefined && methodOpt.isDefined){ }@for(lbl <- methodOpt){<small class="text-muted">@lbl</small>}}</td>}}</tr>
