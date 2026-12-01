@@ -64,7 +64,7 @@ class ActivityTrackerActor(tracker: ActivityTracker) extends Actor with Timers w
   }
 
   override def receive: Receive = {
-    case AuthenticatedEvent(team: LoggedInTeam, req) =>
+    case AuthenticatedEvent(team: LoggedInTeam, req) if req.path != "/logout" =>
       val snap = RequestSnapshot.from(req)
       tracker.trackAuthenticated(team, snap)
     case _: AuthenticatedEvent[_] =>
@@ -284,8 +284,8 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
             insertSessionSql(sid, team, snap, onConflictUpdateTouch = true)
           case Some(state) =>
             cache.put(sid, state.copy(
-              lastIp = ipStr.orElse(state.lastIp),
-              lastDeviceId = snap.deviceId.orElse(state.lastDeviceId),
+              lastIp = state.lastIp.orElse(ipStr),
+              lastDeviceId = state.lastDeviceId.orElse(snap.deviceId),
               lastTouchMs = nowMs
             ))
             touchSessionSql(sid)

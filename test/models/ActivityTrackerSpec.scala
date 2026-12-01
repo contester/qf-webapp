@@ -43,7 +43,7 @@ class ActivityTrackerSpec extends TestKit(ActorSystem("ActivityTrackerSpec", Con
   ): RequestHeader = {
     val hdrs = new Headers(Seq("User-Agent" -> ua) ++ did.map(id => "Cookie" -> s"${DeviceId.CookieName}=$id").toSeq)
     val base = new DefaultRequestFactory(HttpConfiguration()).createRequestHeader(
-      RemoteConnection(java.net.InetAddress.getByName(remoteAddr), secure = false, None),
+      RemoteConnection(remoteAddr, secure = false, None),
       "GET",
       RequestTarget(path, path, Map.empty),
       "HTTP/1.1",
@@ -150,6 +150,62 @@ class ActivityTrackerSpec extends TestKit(ActorSystem("ActivityTrackerSpec", Con
     val team = LoggedInTeam("u", c, Team(1, 1, "Kid", "S", "C", None), Nil, Some(sid))
     bus.publish(AuthenticatedEvent(team, req))
     awaitCond(tracker.getCached(sid).isDefined, 3.seconds)
+  }
+
+  test("recordSubmit from a new IP/device preserves cached initial IP/device so trackAuthenticated detects change") {
+    val clk = new AtomicLong(10000L)
+    val tracker = new TestTracker(brokenDbConfig, clk)
+    val sid = UUID.randomUUID()
+    val did1 = UUID.randomUUID()
+    val did2 = UUID.randomUUID()
+    val c = Contest(1, "R", baseTime.minusHours(1), baseTime.plusHours(1), None, 1)
+    val team = LoggedInTeam("u", c, Team(1, 1, "Kid", "S", "C", None), Nil, Some(sid))
+
+    await(tracker.recordLoginOk(team)(makeReq("/", "198.51.100.1", Some(did1))))
+    val initial = tracker.getCached(sid).getOrElse(fail("missing cached state after recordLoginOk"))
+    assert(initial.lastIp.contains("198.51.100.1"))
+    assert(initial.lastDeviceId.contains(did1))
+
+    clk.addAndGet(1000L)
+    val submitReq = makeReq("/submit", "203.0.113.9", Some(did2))
+    await(tracker.recordSubmit(team, 42L, "inline", "")(submitReq))
+
+    val afterSubmit = tracker.getCached(sid).getOrElse(fail("missing cached state after recordSubmit"))
+    assert(afterSubmit.lastIp.contains("198.51.100.1"))
+    assert(afterSubmit.lastDeviceId.contains(did1))
+
+    await(tracker.trackAuthenticated(team, RequestSnapshot.from(submitReq)))
+    val afterAuth = tracker.getCached(sid).getOrElse(fail("missing cached state after trackAuthenticated"))
+    assert(afterAuth.lastIp.contains("203.0.113.9"))
+    assert(afterAuth.lastDeviceId.contains(did2))
+  }
+
+  test("ActivityTrackerActor ignores AuthenticatedEvent for /logout after recordLogout or without prior caching") {
+    val tracker = new TestTracker(brokenDbConfig)
+    val bus = new EventBus
+    bus.subscribe(tracker.actor, classOf[AuthenticatedEvent[_]])
+
+    val c = Contest(1, "R", baseTime.minusHours(1), baseTime.plusHours(1), None, 1)
+    val sidLoggedOut = UUID.randomUUID()
+    val sidUncached = UUID.randomUUID()
+    val sidSentinel = UUID.randomUUID()
+    val teamLoggedOut = LoggedInTeam("u1", c, Team(1, 1, "Kid1", "S", "C", None), Nil, Some(sidLoggedOut))
+    val teamUncached = LoggedInTeam("u2", c, Team(2, 1, "Kid2", "S", "C", None), Nil, Some(sidUncached))
+    val teamSentinel = LoggedInTeam("u3", c, Team(3, 1, "Kid3", "S", "C", None), Nil, Some(sidSentinel))
+
+    val logoutReq = makeReq("/logout", "192.0.2.5", Some(UUID.randomUUID()))
+    await(tracker.recordLoginOk(teamLoggedOut)(makeReq("/", "192.0.2.5")))
+    assert(tracker.getCached(sidLoggedOut).isDefined)
+    await(tracker.recordLogout(teamLoggedOut)(logoutReq))
+    assert(tracker.getCached(sidLoggedOut).isEmpty)
+
+    bus.publish(AuthenticatedEvent(teamLoggedOut, logoutReq))
+    bus.publish(AuthenticatedEvent(teamUncached, logoutReq))
+    bus.publish(AuthenticatedEvent(teamSentinel, makeReq("/submit", "192.0.2.6")))
+
+    awaitCond(tracker.getCached(sidSentinel).isDefined, 3.seconds)
+    assert(tracker.getCached(sidLoggedOut).isEmpty)
+    assert(tracker.getCached(sidUncached).isEmpty)
   }
 
   // ---- DB integration tests (guarded by QF_TEST_URL) ----
@@ -331,6 +387,95 @@ class ActivityTrackerSpec extends TestKit(ActorSystem("ActivityTrackerSpec", Con
         ("submit", Some(subInline)),
         ("custom_test", Some(evalId)),
         ("clarification", Some(clrId))
+      ))
+    }
+  }
+
+  test("db: recordSubmit from new IP/device preserves change detection for subsequent trackAuthenticated") {
+    assume(fx.url.isDefined)
+    fx.withFixture {
+      val clk = new AtomicLong(100000L)
+      val tracker = new TestTracker(fx.dbConfig, clk)
+      val contest = await(Rounds.currentRound(fx.db, fx.round)).get
+      val sid = UUID.randomUUID()
+      val did1 = UUID.randomUUID()
+      val did2 = UUID.randomUUID()
+      val team = LoggedInTeam("activity_kid", contest, Team(fx.kid, 96, fx.kidName, "S", "C", None), Nil, Some(sid))
+
+      await(tracker.recordLoginOk(team)(makeReq("/", "198.51.100.1", Some(did1))))
+
+      val submitId = await(Submits.insert(fx.db, team, "Z", fx.language, "int main(){}".getBytes("UTF-8"), Some("203.0.113.9"), baseTime)).right.get
+      val submitReq = makeReq("/submit", "203.0.113.9", Some(did2))
+      clk.addAndGet(1000L)
+      await(tracker.recordSubmit(team, submitId, "inline", "")(submitReq))
+
+      val cachedAfterSubmit = tracker.getCached(sid).getOrElse(fail("missing cache after recordSubmit"))
+      assert(cachedAfterSubmit.lastIp.contains("198.51.100.1"))
+      assert(cachedAfterSubmit.lastDeviceId.contains(did1))
+
+      clk.addAndGet(500L)
+      await(tracker.trackAuthenticated(team, RequestSnapshot.from(submitReq)))
+
+      val sess = one(sql"""select host(initial_remote_addr), host(last_remote_addr),
+                                  device_id::text, last_device_id::text,
+                                  ip_change_count, device_change_count
+                             from participant_sessions where session_id = ${sid.toString}::uuid"""
+        .as[(String, String, String, String, Int, Int)])
+      assert(sess == (("198.51.100.1", "203.0.113.9", did1.toString, did2.toString, 1, 1)))
+
+      val eventTypes = await(fx.db.run(
+        sql"select event_type from participant_events where session_id = ${sid.toString}::uuid order by id".as[String]))
+      assert(eventTypes == Vector("login_ok", "submit", "session_ip_change", "session_device_change"))
+    }
+  }
+
+  test("db: recordLoginOk and recordSubmit accept None deviceId and None ip cleanly") {
+    assume(fx.url.isDefined)
+    fx.withFixture {
+      val tracker = new TestTracker(fx.dbConfig)
+      val contest = await(Rounds.currentRound(fx.db, fx.round)).get
+      val sid1 = UUID.randomUUID()
+      val sid2 = UUID.randomUUID()
+      val team1 = LoggedInTeam("activity_kid", contest, Team(fx.kid, 96, fx.kidName, "S", "C", None), Nil, Some(sid1))
+      val team2 = LoggedInTeam("activity_kid", contest, Team(fx.kid, 96, fx.kidName, "S", "C", None), Nil, Some(sid2))
+
+      val emptyIpReq = makeReq("/", remoteAddr = "", did = None)
+      val badIpReq = makeReq("/submit", remoteAddr = "not-an-ip", did = None)
+      assert(RequestSnapshot.from(emptyIpReq).ip.isEmpty)
+      assert(RequestSnapshot.from(emptyIpReq).deviceId.isEmpty)
+      assert(RequestSnapshot.from(badIpReq).ip.isEmpty)
+      assert(RequestSnapshot.from(badIpReq).deviceId.isEmpty)
+
+      await(tracker.recordLoginOk(team1)(emptyIpReq))
+      val submitId1 = await(Submits.insert(fx.db, team1, "Z", fx.language, "int main(){}".getBytes("UTF-8"), None, baseTime)).right.get
+      await(tracker.recordSubmit(team1, submitId1, "inline", "")(badIpReq))
+
+      // Also cover cache-miss insertSessionSql(..., onConflictUpdateTouch = true) with NULL casts
+      val submitId2 = await(Submits.insert(fx.db, team2, "Z", fx.language, "int main(){}".getBytes("UTF-8"), None, baseTime)).right.get
+      await(tracker.recordSubmit(team2, submitId2, "inline", "")(badIpReq))
+
+      for (sid <- Seq(sid1, sid2)) {
+        val sess = one(sql"""select device_id::text, last_device_id::text,
+                                    host(initial_remote_addr), host(last_remote_addr)
+                               from participant_sessions where session_id = ${sid.toString}::uuid"""
+          .as[(Option[String], Option[String], Option[String], Option[String])])
+        assert(sess == ((None, None, None, None)))
+      }
+
+      val tel1 = one(sql"""select device_id::text, session_id::text, submit_method
+                             from submit_telemetry where submit_id = $submitId1"""
+        .as[(Option[String], Option[String], String)])
+      assert(tel1 == ((None, Some(sid1.toString), "inline")))
+
+      val evs1 = await(fx.db.run(
+        sql"""select event_type, host(remote_addr), device_id::text, ref_id
+                from participant_events
+               where session_id = ${sid1.toString}::uuid
+               order by id"""
+          .as[(String, Option[String], Option[String], Option[Long])]))
+      assert(evs1 == Vector(
+        ("login_ok", None, None, None),
+        ("submit", None, None, Some(submitId1))
       ))
     }
   }
