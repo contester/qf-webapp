@@ -30,7 +30,8 @@ class Application (cc: ControllerComponents,
                             liveHooks: live.LiveHooks,
                             liveMonitor: live.LiveMonitorRef,
                             stats: live.ConnectionStats,
-                            activityTracker: ActivityTracker) extends AbstractController(cc) with I18nSupport with Logging {
+                            activityTracker: ActivityTracker,
+                            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends AbstractController(cc) with I18nSupport with Logging {
 
   private val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -55,10 +56,12 @@ class Application (cc: ControllerComponents,
         case Right(contest) =>
           LiveStreams.snapshot(liveMonitor.ref, LiveStreams.teamJoin(contest.id)).flatMap {
             case Some(initial) =>
+              metrics.recordMonitorRender("team", "live")
               Future.successful(Ok(html.livemonitor(contest, team, initial))
                 .withHeaders(LiveStreams.pageHeaders: _*))
             case None =>
               monitorModel.source.board(contest.id).map { board =>
+                metrics.recordMonitorRender("team", "db_fallback")
                 val visible = if (Visibility.isStarted(contest, now)) board else MonitorPoints.teamsOnly(board)
                 Ok(html.loggedinmonitor(contest, visible, team))
                   .withHeaders(LiveStreams.pageHeaders: _*)
@@ -123,14 +126,18 @@ class Application (cc: ControllerComponents,
         val parsed = submitForm.bindFromRequest
 
         parsed.fold(
-          formWithErrors => Future.successful(SubmitOutcome.Invalid(formWithErrors): SubmitOutcome),
+          formWithErrors => {
+            metrics.recordSubmit("invalid", "none")
+            Future.successful(SubmitOutcome.Invalid(formWithErrors): SubmitOutcome)
+          },
           submitData => {
             val solutionBytes = FormUtil.inlineOrFile(submitData.inline, request.body.file("file")).getOrElse(FormUtil.emptyBytes)
+            val submitMethod = if (submitData.inline.nonEmpty) "inline" else "file"
             if (solutionBytes.isEmpty) {
+              metrics.recordSubmit("rejected_no_solution", submitMethod)
               Future.successful(SubmitOutcome.Rejected("submit.error.noSolution"): SubmitOutcome)
             } else {
               val now = org.joda.time.DateTime.now
-              val submitMethod = if (submitData.inline.nonEmpty) "inline" else "file"
               val uploadFilename =
                 if (submitMethod == "file")
                   request.body.file("file").map(f => utils.UserAgentSummary.sanitizeFilename(f.filename)).getOrElse("")
@@ -138,10 +145,20 @@ class Application (cc: ControllerComponents,
               val remoteAddr = utils.ClientAddr.parseInet(request.remoteAddress).map(_.value)
               Submits.insert(db, request.identity, submitData.problem, submitData.compiler, solutionBytes,
                 remoteAddr, now).map { res =>
-                res.foreach { id =>
-                  logger.info(s"Inserted submit id: $id")
-                  liveArrived(request.identity, id, submitData.problem, now)
-                  activityTracker.recordSubmit(request.identity, id, submitMethod, uploadFilename)(request)
+                res match {
+                  case Right(id) =>
+                    metrics.recordSubmit("accepted", submitMethod, solutionBytes.length)
+                    logger.info(s"Inserted submit id: $id")
+                    liveArrived(request.identity, id, submitData.problem, now)
+                    activityTracker.recordSubmit(request.identity, id, submitMethod, uploadFilename)(request)
+                  case Left(err) =>
+                    val outcome = err match {
+                      case RoundNotRunning => "rejected_round_not_running"
+                      case UnknownProblem => "rejected_unknown_problem"
+                      case UnknownLanguage => "rejected_unknown_language"
+                      case NotAdmitted => "rejected_not_admitted"
+                    }
+                    metrics.recordSubmit(outcome, submitMethod)
                 }
                 SubmitOutcome.of(res)
               }

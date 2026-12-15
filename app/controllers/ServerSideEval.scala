@@ -33,7 +33,8 @@ import com.github.nscala_time.time.Imports.DateTime
 class ServerSideEval (cc: ControllerComponents,
                       silhouette: Silhouette[TeamsEnv],
                       dbConfig: DatabaseConfig[JdbcProfile],
-                      activityTracker: ActivityTracker
+                      activityTracker: ActivityTracker,
+                      metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop
                       ) extends AbstractController(cc) with I18nSupport with Logging {
   private[this] val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -81,7 +82,10 @@ class ServerSideEval (cc: ControllerComponents,
         val parsed = serverSideForm.bindFromRequest
 
         parsed.fold(
-          formWithErrors => getEvalForm(request.identity, compilers, formWithErrors).map(BadRequest(_)),
+          formWithErrors => {
+            metrics.recordCustomTest("invalid")
+            getEvalForm(request.identity, compilers, formWithErrors).map(BadRequest(_))
+          },
           submitData => {
             val solutionBytes = FormUtil.inlineOrFile(submitData.inlinesolution, request.body.file("file")).getOrElse(FormUtil.emptyBytes)
             val dataBytes = FormUtil.inlineOrFile(submitData.inlinedata, request.body.file("inputfile")).getOrElse(FormUtil.emptyBytes)
@@ -91,9 +95,17 @@ class ServerSideEval (cc: ControllerComponents,
             // active); a refusal is a form error, not a 500.
             Submits.insertCustomTest(db, request.identity, submitData.compiler, solutionBytes, dataBytes, DateTime.now).flatMap {
               case Right(evalId) =>
+                metrics.recordCustomTest("accepted")
                 activityTracker.recordCustomTest(request.identity, evalId)(request)
                 Future.successful(Redirect(routes.ServerSideEval.index))
               case Left(e) =>
+                val outcome = e match {
+                  case RoundNotRunning => "rejected_round_not_running"
+                  case UnknownLanguage => "rejected_unknown_language"
+                  case NotAdmitted => "rejected_not_admitted"
+                  case UnknownProblem => "rejected_unknown_problem"
+                }
+                metrics.recordCustomTest(outcome)
                 getEvalForm(request.identity, compilers, SubmitErrors.withError(serverSideForm.fill(submitData), e)).map(BadRequest(_))
             }
           }

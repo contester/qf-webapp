@@ -78,7 +78,7 @@ class ActivityTrackerActor(tracker: ActivityTracker) extends Actor with Timers w
  * Fail-open async telemetry writer for `participant_sessions`, `participant_events`, and `submit_telemetry`.
  * Every DB write runs asynchronously and recovers all NonFatal failures so user requests are never blocked or failed.
  */
-class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem)(implicit ec: ExecutionContext) extends Logging {
+class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem, qfMetrics: metrics.QfMetrics = metrics.QfMetrics.noop)(implicit ec: ExecutionContext) extends Logging {
   private val db = dbConfig.db
 
   private val cache = new ConcurrentHashMap[UUID, TrackState]()
@@ -91,6 +91,10 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
   protected def throttleMs: Long = 60000L
 
   lazy val actor: ActorRef = system.actorOf(ActivityTrackerActor.props(this))
+
+  def currentCacheSize: Int = cache.size()
+
+  def sessionChainCount: Int = sessionChains.size()
 
   private[models] def cacheSize: Int = cache.size()
 
@@ -110,6 +114,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
         removed += 1
       }
     }
+    if (removed > 0) qfMetrics.recordActivityEviction("ttl", removed)
     removed
   }
 
@@ -122,6 +127,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
           .sortBy(_.getValue.lastTouchMs)
           .take(dropCount)
         oldest.foreach(e => cache.remove(e.getKey))
+        qfMetrics.recordActivityEviction("capacity", oldest.size)
       }
     }
   }
@@ -129,6 +135,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
   private def runSafe(f: => Future[Unit]): Future[Unit] =
     Future.fromTry(Try(f)).flatten.recover {
       case NonFatal(e) =>
+        qfMetrics.recordActivityWriteFailure()
         logger.warn("telemetry write failed", e)
     }
 
@@ -238,6 +245,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
                 val actions = Vector.newBuilder[DBIO[Any]]
                 val sidStr = sid.toString
                 if (ipChanged) {
+                  qfMetrics.recordActivityAnomaly("ip_change")
                   val newIp = ipStr
                   actions += sqlu"""update participant_sessions
                                       set last_remote_addr = $newIp::inet,
@@ -247,6 +255,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
                   actions += teamEvent(team, "session_ip_change", snap)
                 }
                 if (didChanged) {
+                  qfMetrics.recordActivityAnomaly("device_change")
                   val newDid = snap.deviceId.map(_.toString)
                   actions += sqlu"""update participant_sessions
                                       set last_device_id = $newDid::uuid,

@@ -117,10 +117,15 @@ class MyComponents(context: ApplicationLoader.Context)
   override lazy val langs: play.api.i18n.Langs = I18nDefaults.resolveLangs(configuration)
   lazy val defaultMessages: play.api.i18n.Messages = messagesApi.preferred(langs.availables)
 
+  lazy val qfMetrics: metrics.QfMetrics = metrics.QfMetrics.live()
+
   lazy val envBanner: Option[String] = utils.EnvBanner.fromConfig(configuration)
 
   override def httpFilters: Seq[play.api.mvc.EssentialFilter] =
-    new utils.DeviceIdFilter()(executionContext) +: new utils.EnvBannerFilter(envBanner) +: super.httpFilters
+    new metrics.MetricsFilter(qfMetrics)(executionContext) +:
+      new utils.DeviceIdFilter()(executionContext) +:
+      new utils.EnvBannerFilter(envBanner) +:
+      super.httpFilters
 
   lazy val clock = wire[Clock]
   lazy val authenticatorDecoder = wire[Base64AuthenticatorEncoder]
@@ -169,9 +174,9 @@ class MyComponents(context: ApplicationLoader.Context)
   lazy val activityTracker: ActivityTracker = wire[ActivityTracker]
 
   lazy val bridgeOutputs: models.BridgeOutputs =
-    models.BridgeOutputs.fromConfig(configuration, wsClient)(executionContext, materializer)
+    models.BridgeOutputs.fromConfig(configuration, wsClient, qfMetrics)(executionContext, materializer)
 
-  lazy val palevoSink: palevo.PalevoSink = palevo.PalevoSink.fromConfig(configuration, wsClient, actorSystem)(executionContext)
+  lazy val palevoSink: palevo.PalevoSink = palevo.PalevoSink.fromConfig(configuration, wsClient, actorSystem, qfMetrics)(executionContext)
 
   // Minutes before the start and the end at which palevo is told "in N minutes"; edges of the status actor's round clock.
   lazy val countdownConfig: palevo.CountdownConfig = palevo.CountdownConfig(configuration)
@@ -179,18 +184,19 @@ class MyComponents(context: ApplicationLoader.Context)
   // The live monitor (admin and participant scoreboards); hears every change of a board through the live hooks.
   lazy val liveMonitor: ActorRef = actorSystem.actorOf(actors.LiveMonitorActor.props(dbConfig.db,
     () => models.Rounds.currentRounds(dbConfig.db)(executionContext), palevoSink,
-    actors.LiveMonitorActor.DbStatusRows.fromDb(dbConfig.db, statusActorModel.teamClient, actorSystem.scheduler, defaultMessages)(executionContext)),
+    actors.LiveMonitorActor.DbStatusRows.fromDb(dbConfig.db, statusActorModel.teamClient, actorSystem.scheduler, defaultMessages)(executionContext),
+    qfMetrics),
     "live-monitor-actor")
   lazy val liveHooks: live.LiveHooks = new live.ActorLiveHooks(liveMonitor)
   lazy val liveMonitorRef: live.LiveMonitorRef = live.LiveMonitorRef(Some(liveMonitor))
-  lazy val connectionStats: live.ConnectionStats = new live.ConnectionStats
+  lazy val connectionStats: live.ConnectionStats = new live.ConnectionStats(qfMetrics)
 
   lazy val monitorModel = wire[Monitor]
   // Deferred: the live monitor itself needs statusActorModel's team client (status rows).
   // The status actor's round clock produces palevo's phase, countdown and reschedule events; the live monitor hears
   // its edges on the event stream for the standings.
   lazy val statusActorModel = new StatusActorModel(dbConfig, actorSystem, palevoSink, live.LiveWiring.deferred(liveHooks),
-    countdownConfig, defaultMessages)
+    countdownConfig, defaultMessages, qfMetrics)
 
   // Database notifications (testing/eval results, round and team changes) for the actors; see NotifyListener.
   lazy val notifyListener: ActorRef = actorSystem.actorOf(NotifyListener.props(
@@ -200,7 +206,8 @@ class MyComponents(context: ApplicationLoader.Context)
       // After every (re)connect: notifications missed while disconnected must not leave caches stale.
       Some(NotifyListener.CatchUp(knownStatusRounds, () => {
         liveMonitor ! actors.LiveMonitorActor.ReloadAll
-      })))), "notify-listener")
+      }))),
+    qfMetrics), "notify-listener")
 
   /** The rounds the status actor holds (for the listener's catch-up). */
   private def knownStatusRounds(): scala.concurrent.Future[Seq[Int]] = {
@@ -220,6 +227,15 @@ class MyComponents(context: ApplicationLoader.Context)
   lazy val iPrefix: String = "/"
 
   lazy val router: Router = wire[_root_.router.Routes]
+
+  // Register scrape-time metrics collectors and optional Prometheus /metrics listener.
+  qfMetrics.registerDbCollectors(dbConfig.db)
+  qfMetrics.registerConnectionStats(connectionStats)
+  qfMetrics.registerActivityTracker(activityTracker)
+  metrics.MetricsServer.resolveListen(configuration).foreach { listenAddr =>
+    val srv = metrics.MetricsServer.start(listenAddr, qfMetrics.registry)
+    applicationLifecycle.addStopHook(() => scala.concurrent.Future(srv.close())(executionContext))
+  }
 
   // Start the live monitor with the application, not on the first event.
   liveMonitor

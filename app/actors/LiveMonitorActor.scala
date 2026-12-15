@@ -171,12 +171,14 @@ object LiveMonitorActor {
   }
 
   def props(db: JdbcBackend#DatabaseDef, contests: () => Future[Seq[Contest]], palevo: PalevoSink,
-            statusRows: StatusRows = NoStatusRows): Props =
-    propsWith(contests, new DbContestLoader(db), palevo, SystemLiveClock, LiveTimings(), statusRows)
+            statusRows: StatusRows = NoStatusRows,
+            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop): Props =
+    propsWith(contests, new DbContestLoader(db), palevo, SystemLiveClock, LiveTimings(), statusRows, metrics)
 
   def propsWith(contests: () => Future[Seq[Contest]], loader: ContestLoader, palevo: PalevoSink,
-                clock: LiveClock, timings: LiveTimings, statusRows: StatusRows = NoStatusRows): Props =
-    Props(new LiveMonitorActor(contests, loader, palevo, clock, timings, statusRows))
+                clock: LiveClock, timings: LiveTimings, statusRows: StatusRows = NoStatusRows,
+                metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop): Props =
+    Props(new LiveMonitorActor(contests, loader, palevo, clock, timings, statusRows, metrics))
 
   private case object Start
   private case class Started(result: Try[Seq[(Contest, Try[ContestData])]])
@@ -228,13 +230,14 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
                        palevoSink: PalevoSink,
                        clock: LiveMonitorActor.LiveClock,
                        timings: LiveMonitorActor.LiveTimings,
-                       statusRows: LiveMonitorActor.StatusRows) extends Actor with Stash with Timers with ActorLogging {
+                       statusRows: LiveMonitorActor.StatusRows,
+                       metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends Actor with Stash with Timers with ActorLogging {
   import LiveMonitorActor._
 
   private implicit val ec: ExecutionContext = context.dispatcher
   private implicit val mat: Materializer = Materializer(context)
 
-  private class Load(val reason: String, val waiting: Vector[Ev]) {
+  private class Load(val reason: String, val waiting: Vector[Ev], val startedNs: Long = System.nanoTime()) {
     // Events applied to the live state while this load runs; replayed onto the rebuilt state.
     var applied: Vector[Ev] = Vector.empty
     // A team list read while this load ran; the load's own list may predate it.
@@ -316,6 +319,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       case Success(lc) =>
         val st = new ContestState(lc)
         contests(c.id) = st
+        metrics.setLiveMonitorContests(contests.size)
         guarded(c.id, st)(observePalevo(st))
       case Failure(e) =>
         log.error(e, s"live monitor: cannot build contest ${c.id}; will retry on the next change of its round")
@@ -327,6 +331,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
   private def expireRejudges(): Unit = {
     val ms = clock.millis()
     rejudging.keys.toList.foreach(id => if (!youngRejudge(id, ms)) rejudging -= id)
+    metrics.setLiveMonitorRejudgingInFlight(rejudging.size)
   }
 
   def running: Receive = {
@@ -337,6 +342,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
 
     case Finished(cid, id, compiled, points) =>
       rejudging -= id
+      metrics.setLiveMonitorRejudgingInFlight(rejudging.size)
       withContest(cid, "finish")(st => applyEvent(cid, st, EvFinished(id, compiled, points), mayReload = true))
       requestStatusRow(cid, id, None)
 
@@ -407,7 +413,10 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
 
     case ContestRemoved(cid) =>
       adding -= cid
-      if (contests.remove(cid).isDefined) log.info(s"live monitor: round $cid is gone or no longer usable; dropped")
+      if (contests.remove(cid).isDefined) {
+        metrics.setLiveMonitorContests(contests.size)
+        log.info(s"live monitor: round $cid is gone or no longer usable; dropped")
+      }
       subscribers.remove(cid).foreach(_.keys.foreach(q => Try(q.complete())))
 
     case Added(c, result) =>
@@ -476,7 +485,9 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       case Success(Some(d)) =>
         st.loading.foreach(l => l.applied :+= ev)
         ev match {
-          case EvRejudge(id, _) => rejudging(id) = clock.millis()
+          case EvRejudge(id, _) =>
+            rejudging(id) = clock.millis()
+            metrics.setLiveMonitorRejudgingInFlight(rejudging.size)
           case _ =>
         }
         changed(cid, st, d)
@@ -535,6 +546,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       case Some((cid, st, Success(Some(d)))) =>
         st.loading.foreach(l => l.applied :+= EvRejudge(id))
         rejudging(id) = clock.millis()
+        metrics.setLiveMonitorRejudgingInFlight(rejudging.size)
         changed(cid, st, d)
       case Some((cid, st, Failure(e))) => failed(cid, st, e)
       case _ =>
@@ -589,21 +601,27 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
     st.loading = None
     val again = st.reloadAgain
     st.reloadAgain = false
+    val elapsedSec = math.max(0.0, (System.nanoTime() - l.startedNs) / 1e9)
     result match {
       case Failure(e) =>
+        metrics.recordLiveMonitorReload(l.reason, "error", elapsedSec)
         log.warning(s"live monitor: contest $cid: ${l.reason} load failed: $e")
         // A failed round-change load must not lose the change: retried with the reload backoff.
         if (l.reason == roundChangedReason) st.dirty = true
         retryLater(cid, st, l)
       case Success(data) =>
         if (rebuild(cid, st, l, data)) {
+          metrics.recordLiveMonitorReload(l.reason, "ok", elapsedSec)
           // Unknown ids that this load was for: apply once, never reload for them again.
           l.waiting.foreach(ev => applyEvent(cid, st, ev, mayReload = false))
           // Unknown ids that came in while it ran: the new state may know them; otherwise reload again.
           val waitingAgain = st.waiting
           st.waiting = Vector.empty
           waitingAgain.foreach(ev => applyEvent(cid, st, ev, mayReload = true))
-        } else retryLater(cid, st, l)
+        } else {
+          metrics.recordLiveMonitorReload(l.reason, "error", elapsedSec)
+          retryLater(cid, st, l)
+        }
     }
     if (again && st.loading.isEmpty) startLoad(cid, st, roundChangedReason)
   }
@@ -642,8 +660,10 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       case Success(fresh) =>
         val old = st.live
         val diffs = old.differences(fresh)
-        if (diffs.nonEmpty)
+        if (diffs.nonEmpty) {
+          metrics.recordLiveMonitorRebuildDiff()
           log.info(s"live monitor: ${l.reason} found differences in contest $cid: ${diffs.take(20).mkString("; ")}")
+        }
         val wasDirty = st.dirty
         st.live = fresh
         st.dirty = false
@@ -739,11 +759,19 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       if (subs.isEmpty) subscribers -= cid
     }
 
+  private def viewerKind(v: Viewer): String = v match {
+    case AdminBoardViewer => "adminMonitor"
+    case TeamBoardViewer => "teamMonitor"
+    case StatusViewer => "statusRows"
+  }
+
   /** A connection that cannot keep up is closed; its browser reconnects and starts from a whole board. */
   private def offer(cid: Int, q: BoundedSourceQueue[Event], e: Event): Unit =
     q.offer(e) match {
       case QueueOfferResult.Enqueued => ()
       case QueueOfferResult.Dropped =>
+        val kind = subscribers.get(cid).flatMap(_.get(q)).map(viewerKind).getOrElse("unknown")
+        metrics.recordSseSlowDisconnect(kind)
         log.warning(s"live monitor: contest $cid: slow connection closed")
         q.complete()
         unregister(cid, q)
@@ -777,7 +805,9 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
             case _ =>
           })
         case Success(None) => log.debug(s"live monitor: no status row for submit $id")
-        case Failure(e) => log.warning(s"live monitor: cannot build the status row of submit $id: $e")
+        case Failure(e) =>
+          metrics.recordLiveMonitorStatusRowError()
+          log.warning(s"live monitor: cannot build the status row of submit $id: $e")
       }
     }
 

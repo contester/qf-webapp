@@ -4,3 +4,5 @@ QF_HTTP_ADDRESS=127.0.0.1
 QF_HTTP_PORT=9000
 QF_JAVA_OPTS="-J-Xms4G -J-Xmx12G"
 QF_EXTRA_OPTS=""
+# Override the default /metrics socket (/run/qf-webapp/metrics.sock); set to "off" to disable:
+# QF_METRICS_LISTEN=unix:/run/qf-webapp/metrics.sock

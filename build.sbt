@@ -38,6 +38,8 @@ val silhouetteVersion = "7.0.0"
 
 val slickPG = "0.21.1"
 
+val prometheusVersion = "1.10.0"
+
 libraryDependencies ++= Seq(
   "org.scalatest" %% "scalatest" % "3.2.19" % Test,
   "com.typesafe.akka" %% "akka-testkit" % "2.6.21" % Test,
@@ -77,7 +79,10 @@ libraryDependencies ++= Seq(
   "com.google.guava" % "guava" % "33.8.0-jre",
   "com.github.tminglei" %% "slick-pg" % slickPG,
   "com.github.tminglei" %% "slick-pg_joda-time" % slickPG,
-  "com.github.tminglei" %% "slick-pg_play-json" % slickPG
+  "com.github.tminglei" %% "slick-pg_play-json" % slickPG,
+  "io.prometheus" % "prometheus-metrics-core" % prometheusVersion,
+  "io.prometheus" % "prometheus-metrics-instrumentation-jvm" % prometheusVersion,
+  "io.prometheus" % "prometheus-metrics-exposition-formats" % prometheusVersion
 ).map(_.exclude("com.zaxxer", "HikariCP-java6"))
 
 routesGenerator := InjectedRoutesGenerator

@@ -38,7 +38,8 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
                                   bridgeOutputs: models.BridgeOutputs,
                         liveHooks: live.LiveHooks,
                         liveMonitor: live.LiveMonitorRef,
-                        stats: live.ConnectionStats) extends AbstractController(cc)  with I18nSupport with Logging {
+                        stats: live.ConnectionStats,
+                        metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends AbstractController(cc)  with I18nSupport with Logging {
 
   implicit val ec = defaultExecutionContext
 
@@ -82,10 +83,14 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
         case Right(contest) =>
           getSelectedContests(id, request.identity).zip(LiveStreams.snapshot(liveMonitor.ref, LiveStreams.adminJoin(contest.id))).flatMap {
             case (selected, Some(initial)) =>
+              metrics.recordMonitorRender("admin", "live")
               Future.successful(Ok(html.admin.livemonitor(selected.copy(contest = contest), initial))
                 .withHeaders(LiveStreams.pageHeaders: _*))
             case (selected, None) =>
-              monitorModel.source.board(contest.id).map(board => Ok(html.admin.monitor(selected.copy(contest = contest), board)))
+              monitorModel.source.board(contest.id).map { board =>
+                metrics.recordMonitorRender("admin", "db_fallback")
+                Ok(html.admin.monitor(selected.copy(contest = contest), board))
+              }
           }
       }
     }
@@ -184,6 +189,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
             val ids = if (data.all) AdminSubmits.allSubmitIds(db, contestId, data.problem)
               else AdminSubmits.rejudgePlan(db, contestId, data.problem, url).map(_.outdated.map(_._1))
             ids.flatMap(ids => AdminSubmits.resetForRejudge(db, ids).map(_ => ids)).map { ids =>
+              metrics.recordAdminRejudge(if (data.all) "problem_all" else "problem_outdated", ids.size)
               Try(liveHooks.rejudgedAll(ids.map(_.toInt)))
               back.flashing("success" -> request2Messages(request)(
                 if (data.all) "admin.rejudge.countAll" else "admin.rejudge.countOutdated", ids.size.toString, data.problem))
@@ -196,6 +202,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   // Called from the status page via ajax, which has nothing to do with a response body.
   def rejudgeSubmit(submitId: Int) = silhouette.SecuredAction(canRejudgeSubmit(submitId)).async { implicit request =>
     AdminSubmits.resetForRejudge(db, Seq(submitId.toLong)).map { _ =>
+      metrics.recordAdminRejudge("submit", 1)
       Try(liveHooks.rejudged(submitId))
       NoContent
     }
@@ -327,6 +334,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
         case Some(clr) =>
           Ask.apply[Clarification](statusActorModel.statusActor, clr.copy(hidden = !clr.hidden))
             .map { _ =>
+              metrics.recordClarificationAction("toggle")
               Ok("ok")
             }
         case None => Future.successful(NotFound)
@@ -339,6 +347,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     db.run(SlickModel.clarificationByID(clrId).result.headOption).flatMap {
       case Some(clr) if clr.contest == contestId =>
         Ask.apply[Option[Clarification]](statusActorModel.statusActor, StatusActor.DeleteClarification(clrId)).map { _ =>
+          metrics.recordClarificationAction("delete")
           Ok("ok")
         }
       case Some(_) => Future.successful(Forbidden)
@@ -413,6 +422,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
         Ask.apply[Clarification](statusActorModel.statusActor,
           Clarification(clarificationId, contestId, data.problem.toUpperCase, data.text, DateTime.now, data.hidden))
           .map { next =>
+          metrics.recordClarificationAction(if (clarificationId.isEmpty) "create" else "update")
           Redirect(routes.AdminApplication.showQandA(contestId))
         }
       }
@@ -456,6 +466,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
           },
           data => {
             db.run(ClarificationModel.getClarificationReqShort(clrId).update((data.answer,true))).map { _ =>
+              metrics.recordClarificationAnswer()
               statusActorModel.statusActor ! ClarificationAnswered(clr.contest, clrId, clr.team, clr.problem, data.answer)
               Redirect(routes.AdminApplication.showQandA(clr.contest))
             }
@@ -569,15 +580,20 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   def setUnrated(contestID: Int, participantID: Int) = silhouette.SecuredAction(AdminPermissions.withModify(contestID)).async { implicit request =>
     val value = request.body.asFormUrlEncoded.flatMap(_.get("value")).flatMap(_.headOption)
     UnratedToggle.respond(value, RoundParticipants.setUnrated(db, contestID, participantID, _),
-      u => Redirect(routes.AdminApplication.participants(contestID)).flashing("success" ->
-        request2Messages(request)("admin.participants.saved", participantID.toString, request2Messages(request)(UnratedToggle.labelKey(u)))))
+      u => {
+        metrics.recordAdminUnratedChange(UnratedChoice.value(u))
+        Redirect(routes.AdminApplication.participants(contestID)).flashing("success" ->
+          request2Messages(request)("admin.participants.saved", participantID.toString, request2Messages(request)(UnratedToggle.labelKey(u))))
+      })
   }
 
   /** Runs a custom test again as a copy with a new id (the bridge picks it up like a fresh one); shows the copy. */
   def rerunCustomTest(contestId: Int, id: Long) =
     silhouette.SecuredAction(AdminPermissions.withModify(contestId)).async { implicit request =>
       AdminCustomTests.rerun(db, contestId, id).map {
-        case Some(copy) => Redirect(routes.AdminApplication.showCustomTest(contestId, copy))
+        case Some(copy) =>
+          metrics.recordAdminCustomTestRerun()
+          Redirect(routes.AdminApplication.showCustomTest(contestId, copy))
         case None => NotFound
       }
     }

@@ -23,15 +23,17 @@ import org.joda.time.DateTime
 object StatusActor {
   def props(db: JdbcBackend#DatabaseDef, palevo: PalevoSink, teamLookup: (Int, Int) => Future[Option[org.stingray.contester.dbmodel.Team]],
             liveHooks: live.LiveHooks, countdown: CountdownConfig,
-            messages: play.api.i18n.Messages = SubmitResult.fallbackMessages) =
-    Props(new StatusActor(db, palevo, teamLookup, liveHooks, countdown, messages = messages))
+            messages: play.api.i18n.Messages = SubmitResult.fallbackMessages,
+            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) =
+    Props(new StatusActor(db, palevo, teamLookup, liveHooks, countdown, messages = messages, metrics = metrics))
 
   /** With the start-up load replaced (tests); optionally a palevo sink and a clock for the round clock and the events. */
   def propsWith(db: JdbcBackend#DatabaseDef, initialLoad: () => Future[StatusActorInitialState],
                 sink: PalevoSink = palevo.NoopPalevoSink, now: () => DateTime = () => DateTime.now,
                 countdown: CountdownConfig = CountdownConfig.Default,
-                messages: play.api.i18n.Messages = SubmitResult.fallbackMessages): Props =
-    Props(new StatusActor(db, sink, (_, _) => Future.successful(None), live.NoopLiveHooks, countdown, Some(initialLoad), now, messages))
+                messages: play.api.i18n.Messages = SubmitResult.fallbackMessages,
+                metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop): Props =
+    Props(new StatusActor(db, sink, (_, _) => Future.successful(None), live.NoopLiveHooks, countdown, Some(initialLoad), now, messages, metrics))
 
   case object Init
   private case object InitFailed
@@ -126,7 +128,8 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
                   countdown: CountdownConfig,
                   initialLoad: Option[() => Future[StatusActor.StatusActorInitialState]] = None,
                   now: () => DateTime = () => DateTime.now,
-                  messages: play.api.i18n.Messages = SubmitResult.fallbackMessages)
+                  messages: play.api.i18n.Messages = SubmitResult.fallbackMessages,
+                  metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop)
   extends Actor with Stash with akka.actor.Timers with Logging {
   import StatusActor._
   import context.dispatcher
@@ -229,9 +232,16 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
 
   }
 
+  private def updateStatusGauges(): Unit = {
+    metrics.setStatusContests(contestStates.size)
+    metrics.setStatusUnackedMessages(unacked.values.map(_.size).sum)
+    metrics.setStatusPendingClarificationRequests(pendingClarificationRequests.values.map(_.size).sum)
+  }
+
   private def catchMsg(msg2: Message2): Unit = {
     val m = getUnacked(msg2.contest, msg2.team)
     msg2.id.foreach(m+= _ -> msg2)
+    updateStatusGauges()
     msg2Channel.offer(msg2)
   }
 
@@ -344,6 +354,7 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
       for (msg <- msgs)
         catchMsg(msg)
 
+      updateStatusGauges()
       unstashAll()
       context.become(initialized)
     }
@@ -354,12 +365,14 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
   def initialized: Receive = {
     case ClarificationRequested(contest, clrId) => {
       pendingClarificationRequests(contest) += clrId
+      updateStatusGauges()
       clr2Chan.offer(ClarificationRequestState(contest, pendingClarificationRequests(contest).size, newRequest = true))
       announceClarificationRequest(contest, clrId)
     }
 
     case ClarificationAnswered(contest, clrId, teamId, problem, text) => {
       pendingClarificationRequests(contest) -= clrId
+      updateStatusGauges()
       clr2Chan.offer(ClarificationRequestState(contest, pendingClarificationRequests(contest).size, newRequest = false))
       logger.info(s"pushPersistent: contest $contest clarification $clrId team $teamId problem $problem")
       pushPersistent(contest, teamId, "clarificationAnswered", Json.obj("problem" -> problem, "text" -> text))
@@ -433,6 +446,7 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
 
     case Ack(loggedInTeam, msgid) => {
       getUnacked(loggedInTeam.contest.id, loggedInTeam.team.id) -= msgid
+      updateStatusGauges()
       // only the identity's own message: another participant's message id updates nothing
       val loc = SlickModel.messageSeenByID((msgid, loggedInTeam.contest.id, loggedInTeam.team.id))
       val upd = loc.update(true)
@@ -466,13 +480,22 @@ class StatusActor(db: JdbcBackend#DatabaseDef, palevo: PalevoSink,
     case m @ ContestChanged(c) =>
       roundClock.foreach(_ ! m)
       applyContest(c)
+      updateStatusGauges()
 
     case m @ ContestRemoved(id) =>
       roundClock.foreach(_ ! m)
       if (contestStates.remove(id).isDefined) logger.info(s"round $id is gone or no longer usable; dropped")
+      updateStatusGauges()
 
     // Every edge goes to palevo (phase and countdown events); only the start and the end reach the browsers.
     case RoundClockActor.Fired(edge, c) =>
+      val edgeName = edge match {
+        case _: RoundClock.Started => "started"
+        case _: RoundClock.Ended => "ended"
+        case _: RoundClock.CountdownToStart => "countdown_start"
+        case _: RoundClock.CountdownToEnd => "countdown_end"
+      }
+      metrics.recordRoundClockEdge(edgeName)
       toPalevo(c, ContestTimeTracker.onEdge(edge, c, now()))
       roundEvent(edge, c).foreach(e => roundChannel.offer(RoundPush(c.id, e)))
 

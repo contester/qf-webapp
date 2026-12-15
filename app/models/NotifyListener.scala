@@ -119,8 +119,9 @@ object NotifyListener {
   /** Published on the event stream each time the listener has (re)connected and issued its LISTENs. */
   case class Listening(applicationName: String)
 
-  def props(settings: ConnectionSettings, db: JdbcBackend#DatabaseDef, targets: Targets): Props =
-    Props(new NotifyListener(settings, db, targets))
+  def props(settings: ConnectionSettings, db: JdbcBackend#DatabaseDef, targets: Targets,
+            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop): Props =
+    Props(new NotifyListener(settings, db, targets, metrics))
 
   private case class Notified(channel: String, payload: String)
   private case object Connected
@@ -172,7 +173,8 @@ object NotifyListener {
 }
 
 class NotifyListener(settings: NotifyListener.ConnectionSettings, db: JdbcBackend#DatabaseDef,
-                     targets: NotifyListener.Targets) extends Actor with Logging {
+                     targets: NotifyListener.Targets,
+                     metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends Actor with Logging {
   import NotifyListener._
   import context.dispatcher
 
@@ -219,11 +221,14 @@ class NotifyListener(settings: NotifyListener.ConnectionSettings, db: JdbcBacken
     var backoff = minBackoffMs
     while (running) {
       var c: Option[Connection] = None
+      var wasConnected = false
       try {
         c = Some(connect())
         connection = c
         if (!running) c.foreach(abort)
         else {
+          wasConnected = true
+          metrics.recordPgListenConnected()
           backoff = minBackoffMs
           logger.info(s"listening on ${Channels.mkString(", ")}")
           self ! Connected // ahead of this connection's notifications
@@ -231,13 +236,17 @@ class NotifyListener(settings: NotifyListener.ConnectionSettings, db: JdbcBacken
           val pg = c.get.unwrap(classOf[PGConnection])
           while (running) {
             val ns = pg.getNotifications(0) // blocks until something arrives or the connection breaks
-            if (ns != null) ns.foreach(n => self ! Notified(n.getName, n.getParameter))
+            if (ns != null && ns.nonEmpty) {
+              metrics.recordPgNotifyReceived(System.currentTimeMillis() / 1000.0)
+              ns.foreach(n => self ! Notified(n.getName, n.getParameter))
+            }
           }
         }
       } catch {
         case NonFatal(e) if running => logger.warn(s"notification connection lost: $e; reconnecting in ${backoff} ms")
         case NonFatal(_) =>
       } finally {
+        metrics.recordPgListenDisconnected(wasConnected)
         connection = None
         c.foreach(x => Try(x.close()))
       }
@@ -251,12 +260,19 @@ class NotifyListener(settings: NotifyListener.ConnectionSettings, db: JdbcBacken
   override def receive: Receive = {
     case Notified(channel, payload) =>
       last = last.flatMap(_ => handle(channel, payload)).recover {
-        case NonFatal(e) => logger.error(s"handling $channel '$payload': $e")
+        case NonFatal(e) =>
+          metrics.recordPgNotification(channel, "error")
+          logger.error(s"handling $channel '$payload': $e")
       }
     case Connected =>
       targets.catchUp.foreach { cu =>
-        last = last.flatMap(_ => catchUp(cu)).recover {
-          case NonFatal(e) => logger.error(s"catching up after a reconnect: $e")
+        val t0 = System.nanoTime()
+        last = last.flatMap(_ => catchUp(cu)).map { _ =>
+          metrics.recordPgCatchup("ok", math.max(0.0, (System.nanoTime() - t0) / 1e9))
+        }.recover {
+          case NonFatal(e) =>
+            metrics.recordPgCatchup("error", math.max(0.0, (System.nanoTime() - t0) / 1e9))
+            logger.error(s"catching up after a reconnect: $e")
         }
       }
     case () => // the status actor's acknowledgement of a result; nothing waits for it
@@ -296,34 +312,48 @@ class NotifyListener(settings: NotifyListener.ConnectionSettings, db: JdbcBacken
   private def handle(channel: String, payload: String): Future[Unit] =
     parse(channel, payload) match {
       case None =>
+        metrics.recordPgNotification(channel, "malformed")
         logger.warn(s"ignoring malformed notification $channel '$payload'")
         Future.unit
       case Some(TestingFinished(id)) =>
         finishedTesting(db, id).map {
           case Some(f) =>
+            metrics.recordPgNotification(channel, "ok")
             logger.info(s"testing finished: $f")
             targets.status.tell(f, self)
-          case None => logger.info(s"testing $id is unknown or not its submit's current testing; ignored")
+          case None =>
+            metrics.recordPgNotification(channel, "stale")
+            logger.info(s"testing $id is unknown or not its submit's current testing; ignored")
         }
       case Some(EvalFinished(id)) =>
         customTestResult(db, id).map {
           case Some(r) =>
+            metrics.recordPgNotification(channel, "ok")
             logger.info(s"custom test finished: $r")
             targets.status.tell(r, self)
-          case None => logger.info(s"custom test $id is unknown; ignored")
+          case None =>
+            metrics.recordPgNotification(channel, "stale")
+            logger.info(s"custom test $id is unknown; ignored")
         }
       case Some(RoundChanged(id)) =>
         Rounds.currentRound(db, id).map {
-          case Some(c) => roundChanged(c)
+          case Some(c) =>
+            metrics.recordPgNotification(channel, "ok")
+            roundChanged(c)
           case None =>
+            metrics.recordPgNotification(channel, "ok")
             // Gone, of another season, or without times: such a round is unusable and is dropped everywhere.
             logger.info(s"round $id is not a current round with times; removing it")
             roundRemoved(id)
         }
       case Some(CredentialChanged(round, _)) =>
+        metrics.recordPgNotification(channel, "ok")
         teamsChanged(round)
         Future.unit
       case Some(ParticipantChanged(participant)) =>
-        roundsOfParticipant(db, participant).map(_.foreach(teamsChanged))
+        roundsOfParticipant(db, participant).map { rs =>
+          metrics.recordPgNotification(channel, "ok")
+          rs.foreach(teamsChanged)
+        }
     }
 }

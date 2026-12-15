@@ -150,8 +150,19 @@ object Outputs extends Logging {
   }
 }
 
-class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
+class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient,
+                    metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop)
                    (implicit ec: ExecutionContext, mat: Materializer) extends Logging {
+
+  private def elapsedSec(startNs: Long): Double = math.max(0.0, (System.nanoTime() - startNs) / 1e9)
+
+  private def statusLabel(code: Int): String = code match {
+    case 200 => "200"
+    case 400 => "400"
+    case 404 => "404"
+    case s if s >= 400 && s < 500 => "4xx"
+    case _ => "5xx"
+  }
 
   private def authRequest(cfg: BridgeConfig, path: String, timeout: FiniteDuration, query: Seq[(String, String)] = Nil): WSRequest = {
     val req = ws.url(s"${cfg.baseUrl}$path")
@@ -163,6 +174,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
   def getCompileAssets(testingId: Long): Future[Option[CompileOutput]] =
     config match {
       case Some(cfg) if testingId > 0 =>
+        val t0 = System.nanoTime()
         authRequest(cfg, s"/api/v1/testings/$testingId/compile", 15.seconds, Seq("limit" -> "65536"))
           .get()
           .map { resp =>
@@ -171,24 +183,31 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
                 Try(Json.parse(resp.bodyAsBytes.toArray)) match {
                   case Success(json) =>
                     Outputs.parseCompileAssets(json) match {
-                      case JsSuccess(out, _) => out
+                      case JsSuccess(out, _) =>
+                        metrics.recordBridgeRequest("compile", "200", elapsedSec(t0))
+                        out
                       case JsError(errs) =>
+                        metrics.recordBridgeRequest("compile", "parse_error", elapsedSec(t0))
                         logger.warn(s"getCompileAssets($testingId): invalid JSON schema: ${JsError.toJson(errs)}")
                         None
                     }
                   case Failure(e) =>
+                    metrics.recordBridgeRequest("compile", "parse_error", elapsedSec(t0))
                     logger.warn(s"getCompileAssets($testingId): invalid JSON body", e)
                     None
                 }
               case 404 =>
+                metrics.recordBridgeRequest("compile", "404", elapsedSec(t0))
                 logger.info(s"getCompileAssets($testingId): 404 ${resp.statusText}")
                 None
               case status =>
+                metrics.recordBridgeRequest("compile", statusLabel(status), elapsedSec(t0))
                 logger.warn(s"getCompileAssets($testingId): HTTP $status ${resp.statusText}")
                 None
             }
           }
           .recover { case NonFatal(e) =>
+            metrics.recordBridgeRequest("compile", "error", elapsedSec(t0))
             logger.warn(s"getCompileAssets($testingId) failed", e)
             None
           }
@@ -200,6 +219,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
       case None => Future.successful(FetchUnconfigured)
       case Some(_) if testingId <= 0 => Future.successful(FetchFailed(s"invalid testing id: $testingId"))
       case Some(cfg) =>
+        val t0 = System.nanoTime()
         authRequest(cfg, s"/api/v1/testings/$testingId/tests", 30.seconds, Seq("limit" -> "1024"))
           .get()
           .map { resp =>
@@ -208,18 +228,23 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
                 Try(Json.parse(resp.bodyAsBytes.toArray)) match {
                   case Success(json) =>
                     Outputs.parseAllAssets(json) match {
-                      case JsSuccess(assets, _) => FetchOk(assets)
+                      case JsSuccess(assets, _) =>
+                        metrics.recordBridgeRequest("tests", "200", elapsedSec(t0))
+                        FetchOk(assets)
                       case JsError(errs) =>
+                        metrics.recordBridgeRequest("tests", "parse_error", elapsedSec(t0))
                         val msg = s"invalid bridge JSON: ${JsError.toJson(errs)}"
                         logger.warn(s"getAllAssets($testingId): $msg")
                         FetchFailed(msg)
                     }
                   case Failure(e) =>
+                    metrics.recordBridgeRequest("tests", "parse_error", elapsedSec(t0))
                     val msg = s"invalid JSON from bridge: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}"
                     logger.warn(s"getAllAssets($testingId): $msg")
                     FetchFailed(msg)
                 }
               case status =>
+                metrics.recordBridgeRequest("tests", statusLabel(status), elapsedSec(t0))
                 val detail = Try((Json.parse(resp.bodyAsBytes.toArray) \ "error").asOpt[String]).toOption.flatten
                   .filter(_.nonEmpty)
                 val msg = detail.fold(s"HTTP $status ${resp.statusText}".trim)(d => s"HTTP $status: $d")
@@ -228,21 +253,25 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
             }
           }
           .recover { case NonFatal(e) =>
+            metrics.recordBridgeRequest("tests", "error", elapsedSec(t0))
             val msg = Option(e.getMessage).filter(_.nonEmpty).getOrElse(e.getClass.getSimpleName)
             logger.warn(s"getAllAssets($testingId) failed: $msg", e)
             FetchFailed(msg)
           }
     }
 
-  private def streamFromBridge(path: String, timeout: FiniteDuration, query: Seq[(String, String)] = Nil)
+  private def streamFromBridge(endpoint: String, path: String, timeout: FiniteDuration, query: Seq[(String, String)] = Nil)
                               (onOk: WSResponse => Result): Future[Result] =
     config match {
       case None => Future.successful(Results.ServiceUnavailable("bridge unconfigured"))
       case Some(cfg) =>
+        val t0 = System.nanoTime()
         authRequest(cfg, path, timeout, query).withMethod("GET").stream().flatMap { resp =>
           if (resp.status == 200) {
+            metrics.recordBridgeRequest(endpoint, "200", elapsedSec(t0))
             Future.successful(onOk(resp))
           } else {
+            metrics.recordBridgeRequest(endpoint, statusLabel(resp.status), elapsedSec(t0))
             val mapped = resp.status match {
               case 404 =>
                 logger.info(s"bridge stream $path returned 404")
@@ -257,6 +286,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
             resp.bodyAsSource.runWith(Sink.ignore).map(_ => mapped).recover { case NonFatal(_) => mapped }
           }
         }.recover { case NonFatal(e) =>
+          metrics.recordBridgeRequest(endpoint, "error", elapsedSec(t0))
           logger.warn(s"bridge stream $path failed", e)
           Results.BadGateway
         }
@@ -284,7 +314,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
       val defaultName = if (kind == "compiled") s"testing-$testingId-compiled.bin" else s"testing-$testingId-$kind.txt"
       val defaultCT = if (forceDownload) "application/octet-stream" else "text/plain; charset=utf-8"
       val defaultDisp = if (forceDownload) "attachment" else "inline"
-      streamFromBridge(s"/api/v1/testings/$testingId/artifacts/$kind", 60.seconds, query) { resp =>
+      streamFromBridge("task_artifact", s"/api/v1/testings/$testingId/artifacts/$kind", 60.seconds, query) { resp =>
         artifactResult(resp, defaultName, defaultCT, defaultDisp)
       }
     }
@@ -297,7 +327,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
       val defaultName = s"testing-$testingId-test-$testNo-$kind.txt"
       val defaultCT = if (download) "application/octet-stream" else "text/plain; charset=utf-8"
       val defaultDisp = if (download) "attachment" else "inline"
-      streamFromBridge(s"/api/v1/testings/$testingId/tests/$testNo/artifacts/$kind", 60.seconds, query) { resp =>
+      streamFromBridge("test_artifact", s"/api/v1/testings/$testingId/tests/$testNo/artifacts/$kind", 60.seconds, query) { resp =>
         artifactResult(resp, defaultName, defaultCT, defaultDisp)
       }
     }
@@ -306,7 +336,7 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
     if (config.isEmpty) Future.successful(Results.ServiceUnavailable("bridge unconfigured"))
     else if (testingId <= 0) Future.successful(Results.BadRequest)
     else {
-      streamFromBridge(s"/api/v1/testings/$testingId/archive", 120.seconds) { resp =>
+      streamFromBridge("archive", s"/api/v1/testings/$testingId/archive", 120.seconds) { resp =>
         val contentLength = resp.header(HeaderNames.CONTENT_LENGTH).flatMap(s => Try(s.trim.toLong).toOption).filter(_ >= 0)
         val headers = Map(
           HeaderNames.CONTENT_DISPOSITION -> s"""attachment; filename="testing-$testingId.zip"""",
@@ -319,6 +349,6 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient)
 }
 
 object BridgeOutputs {
-  def fromConfig(cfg: Configuration, ws: WSClient)(implicit ec: ExecutionContext, mat: Materializer): BridgeOutputs =
-    new BridgeOutputs(BridgeConfig.fromConfig(cfg), ws)
+  def fromConfig(cfg: Configuration, ws: WSClient, metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop)(implicit ec: ExecutionContext, mat: Materializer): BridgeOutputs =
+    new BridgeOutputs(BridgeConfig.fromConfig(cfg), ws, metrics)
 }

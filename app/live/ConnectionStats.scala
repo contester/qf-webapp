@@ -30,12 +30,15 @@ object FeedKind {
   * How many connections are open now, per contest and kind of feed. Thread-safe: streams open and close on any thread.
   * Listeners are told of every change and read the new state themselves.
   */
-class ConnectionStats {
+class ConnectionStats(metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) {
   private val lock = new Object
   private var counts = Map.empty[Int, Map[FeedKind, Int]]
   private val listeners = new CopyOnWriteArrayList[() => Unit]
 
-  def opened(kind: FeedKind, contest: Int): Unit = change(kind, contest, 1)
+  def opened(kind: FeedKind, contest: Int): Unit = {
+    metrics.recordSseOpen(kind.id)
+    change(kind, contest, 1)
+  }
 
   def closed(kind: FeedKind, contest: Int): Unit = change(kind, contest, -1)
 
@@ -74,6 +77,8 @@ class ConnectionStats {
     }
   }
 
+  def contesterListenerCount: Int = listeners.size
+
   private[live] def listenerCount: Int = listeners.size
 
   private val pingEvent = Event("", None, Some("ping"))
@@ -87,6 +92,7 @@ class ConnectionStats {
       .throttle(1, every)
       .map(_ => Event(json.toString, None, Some("counts")))
       .watchTermination() { (q, done) =>
+        metrics.recordSseOpen("contesterEvents")
         // The first element is the state now; whatever changes before it is read is covered by reading late.
         val l = listen(() => q.offer(()))
         q.offer(())

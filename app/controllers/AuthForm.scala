@@ -61,6 +61,7 @@ trait CommonAuthForms[E <: BaseEnv, P <: OneUserProvider] {
   protected def prepareLoginInfo(info: LoginInfo, req: RequestHeader): LoginInfo = info
   protected def onLoginSuccess(identity: E#I, loginInfo: LoginInfo, req: RequestHeader): Unit = ()
   protected def onLoginFailed(username: String, req: RequestHeader): Unit = ()
+  protected def onLoginInvalid(req: RequestHeader): Unit = ()
   protected def onLogout(identity: E#I, req: RequestHeader): Unit = ()
 
   def login = silhouette.UnsecuredAction { implicit request =>
@@ -75,7 +76,10 @@ trait CommonAuthForms[E <: BaseEnv, P <: OneUserProvider] {
 
   def authenticate = silhouette.UnsecuredAction.async { implicit request =>
     AuthData.form.bindFromRequest.fold(
-      formWithErrors => Future.successful(BadRequest(loginForm(formWithErrors))),
+      formWithErrors => {
+        onLoginInvalid(request)
+        Future.successful(BadRequest(loginForm(formWithErrors)))
+      },
       user => credentialsProvider.authenticate(Credentials(user.username.toLowerCase, user.password)).flatMap {
         case Some(rawInfo) =>
           val loginInfo = prepareLoginInfo(rawInfo, request)
@@ -108,7 +112,8 @@ trait CommonAuthForms[E <: BaseEnv, P <: OneUserProvider] {
 class AuthForms (cc: ControllerComponents,
                  val silhouette: Silhouette[TeamsEnv],
                  val credentialsProvider: TeamsProvider,
-                 activityTracker: ActivityTracker)(implicit val ec: ExecutionContext) extends AbstractController(cc) with I18nSupport with CommonAuthForms[TeamsEnv, TeamsProvider] {
+                 activityTracker: ActivityTracker,
+                 metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop)(implicit val ec: ExecutionContext) extends AbstractController(cc) with I18nSupport with CommonAuthForms[TeamsEnv, TeamsProvider] {
   override def loginForm(f: Form[AuthData])(implicit request: RequestHeader): HtmlFormat.Appendable = html.login(f)
 
   override def loginRoute: Call = routes.AuthForms.login
@@ -118,19 +123,29 @@ class AuthForms (cc: ControllerComponents,
   override protected def prepareLoginInfo(info: LoginInfo, req: RequestHeader): LoginInfo =
     LoginInfo(info.providerID, s"${info.providerKey}:${java.util.UUID.randomUUID()}")
 
-  override protected def onLoginSuccess(identity: LoggedInTeam, loginInfo: LoginInfo, req: RequestHeader): Unit =
+  override protected def onLoginSuccess(identity: LoggedInTeam, loginInfo: LoginInfo, req: RequestHeader): Unit = {
+    metrics.recordLogin("team", "ok")
     activityTracker.recordLoginOk(identity)(req)
+  }
 
-  override protected def onLoginFailed(username: String, req: RequestHeader): Unit =
+  override protected def onLoginFailed(username: String, req: RequestHeader): Unit = {
+    metrics.recordLogin("team", "failed")
     activityTracker.recordLoginFailed(username)(req)
+  }
 
-  override protected def onLogout(identity: LoggedInTeam, req: RequestHeader): Unit =
+  override protected def onLoginInvalid(req: RequestHeader): Unit =
+    metrics.recordLogin("team", "invalid")
+
+  override protected def onLogout(identity: LoggedInTeam, req: RequestHeader): Unit = {
+    metrics.recordLogout("team")
     activityTracker.recordLogout(identity)(req)
+  }
 }
 
 class AdminAuthForms (cc: ControllerComponents,
                       val silhouette: Silhouette[AdminEnv],
-                      val credentialsProvider: AdminsProvider)(implicit val ec: ExecutionContext) extends AbstractController(cc) with I18nSupport with CommonAuthForms[AdminEnv, AdminsProvider] {
+                      val credentialsProvider: AdminsProvider,
+                      metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop)(implicit val ec: ExecutionContext) extends AbstractController(cc) with I18nSupport with CommonAuthForms[AdminEnv, AdminsProvider] {
 
 
   override def loginForm(f: Form[AuthData])(implicit request: RequestHeader): HtmlFormat.Appendable = html.admin.login(f)
@@ -138,4 +153,16 @@ class AdminAuthForms (cc: ControllerComponents,
   override def loginRoute: Call = routes.AdminAuthForms.login
 
   override def indexRoute: Call = routes.AdminApplication.index
+
+  override protected def onLoginSuccess(identity: Admin, loginInfo: LoginInfo, req: RequestHeader): Unit =
+    metrics.recordLogin("admin", "ok")
+
+  override protected def onLoginFailed(username: String, req: RequestHeader): Unit =
+    metrics.recordLogin("admin", "failed")
+
+  override protected def onLoginInvalid(req: RequestHeader): Unit =
+    metrics.recordLogin("admin", "invalid")
+
+  override protected def onLogout(identity: Admin, req: RequestHeader): Unit =
+    metrics.recordLogout("admin")
 }

@@ -22,7 +22,8 @@ class QandA (cc: ControllerComponents,
              silhouette: Silhouette[TeamsEnv],
              dbConfig: DatabaseConfig[JdbcProfile],
              statusActorModel: StatusActorModel,
-             activityTracker: ActivityTracker) extends AbstractController(cc) with I18nSupport {
+             activityTracker: ActivityTracker,
+             metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends AbstractController(cc) with I18nSupport {
   private val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
   import org.stingray.contester.dbmodel.SlickModel
@@ -64,6 +65,7 @@ class QandA (cc: ControllerComponents,
           request.identity.contest.seasonId, request.identity.contest.id, request.identity.team.id, clrData.problem, clrData.text))
 
         db.run(q).map { clrId =>
+          metrics.recordClarificationRequest()
           statusActorModel.statusActor ! ClarificationRequested(request.identity.contest.id, clrId)
           activityTracker.recordClarification(request.identity, clrId)(request)
           Redirect(routes.QandA.index)

@@ -14,6 +14,7 @@ StateDirectory=qf-webapp
 LogsDirectory=qf-webapp
 RuntimeDirectory=qf-webapp
 WorkingDirectory=/var/lib/qf-webapp
+Environment=QF_METRICS_LISTEN=unix:/run/qf-webapp/metrics.sock
 EnvironmentFile=-/etc/sysconfig/qf-webapp
 ExecStart=/usr/lib/qf-webapp/bin/qf -Dconfig.file=${QF_CONFIG} -Dhttp.address=${QF_HTTP_ADDRESS} -Dhttp.port=${QF_HTTP_PORT} -Dpidfile.path=/dev/null -Dqf.log.dir=/var/log/qf-webapp $QF_JAVA_OPTS $QF_EXTRA_OPTS
 Restart=on-failure
