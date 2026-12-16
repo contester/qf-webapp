@@ -68,6 +68,9 @@ GET /admin/:contestID/contests/ controllers.AdminApplication.showContestList(con
 GET /admin/languages controllers.AdminApplication.languages(contest: Option[Int] ?= None)
 POST /admin/languages/copy controllers.AdminApplication.copyLanguages(contest: Option[Int] ?= None)
 
+GET /admin/health controllers.AdminApplication.health(contest: Option[Int] ?= None)
+POST /admin/health/bridge-probe controllers.AdminApplication.probeBridge(contest: Option[Int] ?= None, returnTo: Option[String] ?= None)
+
 GET /admin/:contestID/participants controllers.AdminApplication.participants(contestID: Int)
 POST /admin/:contestID/participants/:participantID/unrated controllers.AdminApplication.setUnrated(contestID: Int, participantID: Int)
 

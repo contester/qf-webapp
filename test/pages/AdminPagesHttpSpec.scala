@@ -149,6 +149,9 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     val asTeam = run(form(POST, uri, "value" -> "disqualified").withSession(teamSession: _*))
     assert(status(asTeam) == SEE_OTHER && redirectLocation(asTeam).contains("/admin/login"))
     assert(status(run(FakeRequest(GET, "/admin/languages").withSession(teamSession: _*))) == SEE_OTHER)
+    assert(status(run(FakeRequest(GET, "/admin/health"))) == SEE_OTHER)
+    assert(status(run(FakeRequest(GET, "/admin/health").withSession(teamSession: _*))) == SEE_OTHER)
+    assert(status(run(form(POST, "/admin/health/bridge-probe").withSession(teamSession: _*))) == SEE_OTHER)
     assert(unrated(fx.kid).isEmpty)
   }
 
@@ -238,10 +241,17 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(one(sql"select testing_id is null from submits where id = $id".as[Boolean]))
   }
 
-  test("the round list and the live monitor") {
+  test("the round list, live monitor, contester, and bridge health page") {
     assume(fx.url.isDefined)
     assert(ok(s"/admin/${fx.round}/contests/").contains(fx.roundName))
     ok(s"/admin/monitor/${fx.round}")
+    val contesterPage = ok(s"/admin/contester/${fx.round}")
+    assert(contesterPage.contains("bridge-health-panel") && !contesterPage.contains("spec-token"))
+    val healthPage = ok("/admin/health")
+    assert(healthPage.contains("bridge-health-panel") && !healthPage.contains("spec-token"))
+    val probeRes = post(s"/admin/health/bridge-probe?contest=${fx.round}")
+    assert(status(probeRes) == SEE_OTHER && redirectLocation(probeRes).contains(s"/admin/health?contest=${fx.round}"))
+    assert(flash(probeRes).get("error").exists(m => m.nonEmpty && !m.contains("spec-token")))
   }
 
   test("CSRF: an admin POST carrying the session cookie but no token is refused; the AJAX bypass header passes") {
@@ -287,6 +297,10 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     val otherSub = fx.insertSubmit()
     val otherTesting = fx.finishSubmit(otherSub, passed = 1, revision = 1)
 
+    val currentDb = one(sql"SELECT current_database()".as[String])
+    @volatile var pingDbName = currentDb
+    @volatile var pingRefreshCount = 0
+
     val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     def send(ex: HttpExchange, status: Int, ct: String, body: Array[Byte], extra: (String, String)*): Unit = {
       ex.getResponseHeaders.set("Content-Type", ct)
@@ -306,7 +320,23 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
           } else {
             val path = ex.getRequestURI.getPath
             val query = Option(ex.getRequestURI.getRawQuery).getOrElse("")
-            if (path == s"/api/v1/testings/$t1/tests") {
+            if (path == "/api/v1/ping") {
+              if (query.contains("refresh=1")) pingRefreshCount += 1
+              val payload = Json.stringify(Json.obj(
+                "ok" -> true,
+                "frontend_id" -> "teacherweb",
+                "database" -> pingDbName,
+                "director_connected" -> true,
+                "pg_listen_connected" -> true,
+                "storage" -> Json.obj(
+                  "ok" -> true,
+                  "mode" -> "auth",
+                  "checked_at" -> "2026-12-16T23:00:00Z",
+                  "duration_ms" -> 1.1
+                )
+              ))
+              send(ex, 200, "application/json", payload.getBytes(UTF_8))
+            } else if (path == s"/api/v1/testings/$t1/tests") {
               val payload = Json.stringify(Json.obj(
                 "testing_id" -> t1,
                 "source" -> "local",
@@ -414,6 +444,27 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
       assert(status(mGet(s"/admin/submitArtifact/${fx.round}/$subId/test/1/input?testing=$otherTesting")) == NOT_FOUND)
       val unauth = runOn(mockApp, FakeRequest(GET, s"/admin/downloadSubmit/${fx.round}/$subId"))
       assert(status(unauth) == SEE_OTHER && redirectLocation(unauth).exists(_.contains("/admin/login")))
+
+      // Bridge health probe (match + returnTo=contester + DB mismatch)
+      def mPost(uri: String) = runOn(mockApp, form(POST, uri).withSession(sess: _*))
+      val probeOk = mPost(s"/admin/health/bridge-probe?contest=${fx.round}")
+      assert(status(probeOk) == SEE_OTHER && redirectLocation(probeOk).contains(s"/admin/health?contest=${fx.round}"))
+      assert(flash(probeOk).get("success").exists(_.nonEmpty))
+      assert(pingRefreshCount >= 1)
+      val healthOk = contentAsString(mGet(s"/admin/health?contest=${fx.round}"))
+      assert(healthOk.contains("panel-success") && healthOk.contains(currentDb) && !healthOk.contains("mock-bridge-token"))
+
+      val probeContester = mPost(s"/admin/health/bridge-probe?contest=${fx.round}&returnTo=contester")
+      assert(status(probeContester) == SEE_OTHER && redirectLocation(probeContester).contains(s"/admin/contester/${fx.round}"))
+      assert(flash(probeContester).get("success").exists(_.nonEmpty))
+
+      pingDbName = "wrong_other_db"
+      val probeMismatch = mPost(s"/admin/health/bridge-probe?contest=${fx.round}")
+      assert(status(probeMismatch) == SEE_OTHER)
+      assert(flash(probeMismatch).get("error").exists(_.nonEmpty))
+      val healthMismatch = contentAsString(mGet(s"/admin/health?contest=${fx.round}"))
+      assert(healthMismatch.contains("panel-danger") && healthMismatch.contains("bridge-db-mismatch-alert"))
+      assert(!healthMismatch.contains("mock-bridge-token"))
     } finally {
       try if (mockApp != null) Play.stop(mockApp)
       finally server.stop(0)

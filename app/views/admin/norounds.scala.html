@@ -1,6 +1,7 @@
 @()(implicit request: RequestHeader, messages: Messages)
 @navlinks = {
 <li><a href="@controllers.routes.AdminApplication.languages(None)">@messages("admin.languages")</a></li>
+<li><a href="@controllers.routes.AdminApplication.health(None)">@messages("admin.health")</a></li>
 }
 @topbarStyles = {
 <link href="@routes.Assets.versioned("css/topbar.css")" rel="stylesheet">

@@ -1,0 +1,149 @@
+@(snapshot: models.BridgeHealthSnapshot, contestId: Option[Int] = None, returnTo: Option[String] = None, showFullPageLink: Boolean = false)(implicit request: RequestHeader, messages: Messages)
+@defining(snapshot.ping match {
+    case _ if !snapshot.configured => ("panel-warning", "label-warning", "admin.health.status.unconfigured")
+    case None => ("panel-warning", "label-warning", "admin.health.status.pending")
+    case Some(models.BridgePingUnconfigured) => ("panel-warning", "label-warning", "admin.health.status.unconfigured")
+    case Some(_: models.BridgePingHttpError) | Some(_: models.BridgePingTransportError) => ("panel-danger", "label-danger", "admin.health.status.down")
+    case Some(models.BridgePingOk(_, _)) if snapshot.dbMatch.contains(false) => ("panel-danger", "label-danger", "admin.health.status.dbMismatch")
+    case Some(models.BridgePingOk(r, _)) if snapshot.up && r.ok && r.storage.ok && r.directorConnected && r.pgListenConnected => ("panel-success", "label-success", "admin.health.status.ok")
+    case Some(models.BridgePingOk(_, _)) => ("panel-warning", "label-warning", "admin.health.status.degraded")
+}) { case (panelClass, labelClass, statusKey) =>
+<div class="panel @panelClass" id="bridge-health-panel">
+    <div class="panel-heading">
+        <h3 class="panel-title">
+            @messages("admin.health.heading")
+            <span class="label @labelClass">@messages(statusKey)</span>
+        </h3>
+    </div>
+    <div class="panel-body">
+        @snapshot.ping match {
+            case Some(models.BridgePingOk(r, _)) if snapshot.dbMatch.contains(false) => {
+                <div class="alert alert-danger" role="alert" id="bridge-db-mismatch-alert">
+                    <strong>@messages("admin.health.dbMismatchAlertTitle")</strong>
+                    @messages("admin.health.dbMismatchAlertBody",
+                        snapshot.localDb.map(models.BridgeHealthMonitor.formatLocalDb).getOrElse(messages("admin.health.unknown")),
+                        models.BridgeHealthMonitor.formatBridgeDb(r))
+                </div>
+            }
+            case _ => {}
+        }
+        @snapshot.ping match {
+            case Some(models.BridgePingHttpError(status, detail, _)) => {
+                <div class="alert alert-danger" role="alert" id="bridge-probe-error-alert">
+                    <strong>@messages("admin.health.probeErrorTitle")</strong> HTTP @status@if(detail.nonEmpty){: @detail}
+                </div>
+            }
+            case Some(models.BridgePingTransportError(msg, _)) => {
+                <div class="alert alert-danger" role="alert" id="bridge-probe-error-alert">
+                    <strong>@messages("admin.health.probeErrorTitle")</strong> @msg
+                </div>
+            }
+            case _ if !snapshot.configured => {
+                <p class="text-muted">@messages("admin.health.unconfiguredHint")</p>
+            }
+            case _ => {}
+        }
+
+        <table class="table table-condensed table-bordered">
+            <tbody>
+                <tr>
+                    <th>@messages("admin.health.bridgeUrl")</th>
+                    <td>@snapshot.bridgeUrl.getOrElse(messages("admin.health.notConfigured"))</td>
+                </tr>
+                <tr>
+                    <th>@messages("admin.health.localDb")</th>
+                    <td>
+                        @snapshot.localDb match {
+                            case Some(ldb) => {
+                                <code>@models.BridgeHealthMonitor.formatLocalDb(ldb)</code>
+                                @if(!ldb.fromServer) { <span class="text-muted">(@messages("admin.health.dbSourceUrl"))</span> }
+                            }
+                            case None => { <span class="text-muted">@messages("admin.health.unknown")</span> }
+                        }
+                    </td>
+                </tr>
+                @snapshot.ping match {
+                    case Some(models.BridgePingOk(r, _)) => {
+                        <tr>
+                            <th>@messages("admin.health.bridgeDb")</th>
+                            <td>
+                                <code>@models.BridgeHealthMonitor.formatBridgeDb(r)</code>
+                                @snapshot.dbMatch match {
+                                    case Some(true) => { <span class="label label-success">@messages("admin.health.dbMatch.ok")</span> }
+                                    case Some(false) => { <span class="label label-danger">@messages("admin.health.dbMatch.mismatch")</span> }
+                                    case None => { <span class="label label-warning">@messages("admin.health.unknown")</span> }
+                                }
+                            </td>
+                        </tr>
+                        <tr>
+                            <th>@messages("admin.health.frontendId")</th>
+                            <td>@if(r.frontendId.nonEmpty){<code>@r.frontendId</code>}else{<span class="text-muted">—</span>}</td>
+                        </tr>
+                        <tr>
+                            <th>@messages("admin.health.directorConnected")</th>
+                            <td>
+                                <span class="label @if(r.directorConnected){label-success}else{label-warning}">
+                                    @if(r.directorConnected){@messages("admin.health.connected")}else{@messages("admin.health.disconnected")}
+                                </span>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th>@messages("admin.health.pgListenConnected")</th>
+                            <td>
+                                <span class="label @if(r.pgListenConnected){label-success}else{label-danger}">
+                                    @if(r.pgListenConnected){@messages("admin.health.connected")}else{@messages("admin.health.disconnected")}
+                                </span>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th>@messages("admin.health.storage")</th>
+                            <td>
+                                <span class="label @if(r.storage.ok){label-success}else{label-danger}">
+                                    @if(r.storage.ok){@messages("admin.health.status.ok")}else{@messages("admin.health.status.down")}
+                                </span>
+                                @if(r.storage.mode.nonEmpty) {
+                                    <span class="text-muted">(@messages("admin.health.storageMode", r.storage.mode))</span>
+                                }
+                                @r.storage.checkedAt.map { ts =>
+                                    <span class="text-muted"> — @ts</span>
+                                }
+                                @r.storage.durationMs.map { ms =>
+                                    <span class="text-muted"> (@String.format(java.util.Locale.ROOT, "%.1f", Double.box(ms)) @messages("unit.ms"))</span>
+                                }
+                                @if(r.storage.errorKind.isDefined || r.storage.error.isDefined) {
+                                    <div class="text-danger">
+                                        @messages("admin.health.storageError", Seq(r.storage.errorKind, r.storage.error).flatten.mkString(": "))
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    case _ => {}
+                }
+                <tr>
+                    <th>@messages("admin.health.lastChecked")</th>
+                    <td>
+                        @snapshot.checkedAt.map(models.BridgeHealthMonitor.formatTimestamp).getOrElse(messages("admin.health.notChecked"))
+                    </td>
+                </tr>
+                <tr>
+                    <th>@messages("admin.health.latency")</th>
+                    <td>
+                        @snapshot.durationSeconds.map(d => s"${String.format(java.util.Locale.ROOT, "%.1f", Double.box(d * 1000.0))} ${messages("unit.ms")}").getOrElse("—")
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div>
+            @helper.form(controllers.routes.AdminApplication.probeBridge(contestId, returnTo), 'class -> "form-inline", 'style -> "display:inline") {
+                @helper.CSRF.formField
+                <button type="submit" class="btn btn-primary btn-sm">@messages("admin.health.probeNow")</button>
+            }
+            @if(showFullPageLink) {
+                <a href="@controllers.routes.AdminApplication.health(contestId)" class="btn btn-default btn-sm">@messages("admin.health.openPage")</a>
+            }
+        </div>
+    </div>
+</div>
+}

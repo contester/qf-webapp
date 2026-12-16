@@ -92,6 +92,31 @@ case class FetchOk[+T](value: T) extends ArtifactFetch[T]
 case object FetchUnconfigured extends ArtifactFetch[Nothing]
 case class FetchFailed(reason: String) extends ArtifactFetch[Nothing]
 
+case class BridgeStoragePing(
+  ok: Boolean,
+  mode: String,
+  checkedAt: Option[String],
+  durationMs: Option[Double],
+  errorKind: Option[String],
+  error: Option[String]
+)
+
+case class BridgePingResponse(
+  ok: Boolean,
+  frontendId: String,
+  database: String,
+  databaseServer: Option[String],
+  directorConnected: Boolean,
+  pgListenConnected: Boolean,
+  storage: BridgeStoragePing
+)
+
+sealed trait BridgePingResult
+case object BridgePingUnconfigured extends BridgePingResult
+case class BridgePingOk(response: BridgePingResponse, durationMs: Double) extends BridgePingResult
+case class BridgePingHttpError(status: Int, detail: String, durationMs: Double) extends BridgePingResult
+case class BridgePingTransportError(message: String, durationMs: Double) extends BridgePingResult
+
 object Outputs extends Logging {
   val TaskArtifactKinds: Set[String] = Set("source", "compiled", "compile_stdout", "compile_stderr")
   val TestArtifactKinds: Set[String] = Set("input", "answer", "output", "stderr", "interactor_err", "tester_out", "tester_err")
@@ -148,6 +173,36 @@ object Outputs extends Logging {
       }
     case _ => JsError("expected JSON object")
   }
+
+  private implicit val bridgeStoragePingReads: Reads[BridgeStoragePing] = Reads {
+    case o: JsObject =>
+      for {
+        ok <- (o \ "ok").validate[Boolean]
+        mode <- readOpt[String](o, "mode").map(_.getOrElse(""))
+        checkedAt <- readOpt[String](o, "checked_at").map(_.map(_.trim).filter(_.nonEmpty))
+        durationMs <- readOpt[Double](o, "duration_ms")
+        errorKind <- readOpt[String](o, "error_kind").map(_.map(_.trim).filter(_.nonEmpty))
+        error <- readOpt[String](o, "error").map(_.map(_.trim).filter(_.nonEmpty))
+      } yield BridgeStoragePing(ok, mode, checkedAt, durationMs, errorKind, error)
+    case _ => JsError("expected JSON object for storage ping")
+  }
+
+  private implicit val bridgePingResponseReads: Reads[BridgePingResponse] = Reads {
+    case o: JsObject =>
+      for {
+        ok <- (o \ "ok").validate[Boolean]
+        frontendId <- (o \ "frontend_id").validate[String]
+        database <- (o \ "database").validate[String]
+        databaseServer <- readOpt[String](o, "database_server").map(_.map(_.trim).filter(_.nonEmpty))
+        directorConnected <- (o \ "director_connected").validate[Boolean]
+        pgListenConnected <- (o \ "pg_listen_connected").validate[Boolean]
+        storage <- (o \ "storage").validate[BridgeStoragePing]
+      } yield BridgePingResponse(ok, frontendId, database, databaseServer, directorConnected, pgListenConnected, storage)
+    case _ => JsError("expected JSON object for bridge ping response")
+  }
+
+  private[models] def parsePingResponse(json: JsValue): JsResult[BridgePingResponse] =
+    json.validate[BridgePingResponse]
 }
 
 class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient,
@@ -170,6 +225,56 @@ class BridgeOutputs(val config: Option[BridgeConfig], ws: WSClient,
       .addHttpHeaders(HeaderNames.AUTHORIZATION -> s"Bearer ${cfg.token}")
     if (query.nonEmpty) req.withQueryStringParameters(query: _*) else req
   }
+
+  def ping(refresh: Boolean = false): Future[BridgePingResult] =
+    config match {
+      case None => Future.successful(BridgePingUnconfigured)
+      case Some(cfg) =>
+        val t0 = System.nanoTime()
+        val query = if (refresh) Seq("refresh" -> "1") else Nil
+        authRequest(cfg, "/api/v1/ping", 5.seconds, query)
+          .get()
+          .map { resp =>
+            val durSec = elapsedSec(t0)
+            val durMs = durSec * 1000.0
+            resp.status match {
+              case 200 =>
+                Try(Json.parse(resp.bodyAsBytes.toArray)) match {
+                  case Success(json) =>
+                    Outputs.parsePingResponse(json) match {
+                      case JsSuccess(parsed, _) =>
+                        metrics.recordBridgeRequest("ping", "200", durSec)
+                        BridgePingOk(parsed, durMs)
+                      case JsError(errs) =>
+                        metrics.recordBridgeRequest("ping", "parse_error", durSec)
+                        val msg = s"invalid bridge ping JSON: ${JsError.toJson(errs)}"
+                        logger.warn(s"bridge ping failed: $msg")
+                        BridgePingHttpError(200, msg, durMs)
+                    }
+                  case Failure(e) =>
+                    metrics.recordBridgeRequest("ping", "parse_error", durSec)
+                    val msg = s"invalid JSON from bridge ping: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}"
+                    logger.warn(s"bridge ping failed: $msg")
+                    BridgePingHttpError(200, msg, durMs)
+                }
+              case status =>
+                metrics.recordBridgeRequest("ping", statusLabel(status), durSec)
+                val bodyDetail = Try((Json.parse(resp.bodyAsBytes.toArray) \ "error").asOpt[String]).toOption.flatten
+                  .map(_.trim).filter(_.nonEmpty)
+                val detail = bodyDetail.orElse(Option(resp.statusText).map(_.trim).filter(_.nonEmpty)).getOrElse(s"HTTP $status")
+                logger.warn(s"bridge ping returned HTTP $status: $detail")
+                BridgePingHttpError(status, detail, durMs)
+            }
+          }
+          .recover { case NonFatal(e) =>
+            val durSec = elapsedSec(t0)
+            val durMs = durSec * 1000.0
+            metrics.recordBridgeRequest("ping", "error", durSec)
+            val msg = Option(e.getMessage).map(_.trim).filter(_.nonEmpty).getOrElse(e.getClass.getSimpleName)
+            logger.warn(s"bridge ping failed: $msg", e)
+            BridgePingTransportError(msg, durMs)
+          }
+    }
 
   def getCompileAssets(testingId: Long): Future[Option[CompileOutput]] =
     config match {

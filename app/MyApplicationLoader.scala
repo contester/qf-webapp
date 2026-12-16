@@ -176,6 +176,20 @@ class MyComponents(context: ApplicationLoader.Context)
   lazy val bridgeOutputs: models.BridgeOutputs =
     models.BridgeOutputs.fromConfig(configuration, wsClient, qfMetrics)(executionContext, materializer)
 
+  lazy val bridgeHealthMonitor: models.BridgeHealthMonitor = {
+    val fallbackIdentity: Option[models.LocalDbIdentity] =
+      Try(models.NotifyListener.ConnectionSettings.fromConfig(configuration)).toOption
+        .flatMap(s => models.LocalDbIdentity.fromJdbcUrl(s.url, Option(s.user)))
+    val resolveLocalDb: () => scala.concurrent.Future[Option[models.LocalDbIdentity]] = () =>
+      models.LocalDbIdentity.query(dbConfig.db)(executionContext)
+        .map(Some(_))(executionContext)
+        .recover { case scala.util.control.NonFatal(_) => fallbackIdentity }(executionContext)
+    val mon = new models.BridgeHealthMonitor(bridgeOutputs, resolveLocalDb, actorSystem.scheduler)(executionContext)
+    mon.start()
+    applicationLifecycle.addStopHook(() => scala.concurrent.Future.successful(mon.stop()))
+    mon
+  }
+
   lazy val palevoSink: palevo.PalevoSink = palevo.PalevoSink.fromConfig(configuration, wsClient, actorSystem, qfMetrics)(executionContext)
 
   // Minutes before the start and the end at which palevo is told "in N minutes"; edges of the status actor's round clock.
@@ -232,6 +246,7 @@ class MyComponents(context: ApplicationLoader.Context)
   qfMetrics.registerDbCollectors(dbConfig.db)
   qfMetrics.registerConnectionStats(connectionStats)
   qfMetrics.registerActivityTracker(activityTracker)
+  qfMetrics.registerBridgeHealth(() => bridgeHealthMonitor.snapshot())
   metrics.MetricsServer.resolveListen(configuration).foreach { listenAddr =>
     val srv = metrics.MetricsServer.start(listenAddr, qfMetrics.registry)
     applicationLifecycle.addStopHook(() => scala.concurrent.Future(srv.close())(executionContext))
@@ -241,6 +256,8 @@ class MyComponents(context: ApplicationLoader.Context)
   liveMonitor
   // Listen from the start. The actor system stops with the application, and the listener's postStop closes its connection.
   notifyListener
+  // Probe bridge-teacherweb health periodically and on demand without blocking startup.
+  bridgeHealthMonitor
   // Record authenticated participant requests (session touches, IP/device changes, SSE connects).
   eventBus.subscribe(activityTracker.actor, classOf[AuthenticatedEvent[_]])
 }

@@ -147,7 +147,12 @@ class I18nSpec extends AnyFunSuite {
     assert(langsPage.contains("css/topbar.css") && langsPage.contains("Нет текущего сезона."))
     val noRounds = views.html.admin.norounds().body
     assert(noRounds.contains("css/topbar.css") && noRounds.contains("Нет текущих туров"))
+    assert(noRounds.contains("/admin/health") && noRounds.contains("Состояние моста"))
     assert(noRounds.contains("Выход") && !noRounds.contains("Logout"))
+    val healthNoRound = views.html.admin.health(
+      BridgeHealthSnapshot(configured = false, None, None, None, None, Some(BridgePingUnconfigured)), None).body
+    assert(healthNoRound.contains("css/topbar.css") && healthNoRound.contains("Диагностика моста"))
+    assert(healthNoRound.contains("Не настроен") && !healthNoRound.contains("Logout"))
   }
 
   test("all contestant and admin views render in Russian without leaking English UI strings") {
@@ -176,6 +181,26 @@ class I18nSpec extends AnyFunSuite {
     val liveBoard = live.LiveBoard.build(Seq(ProblemColumn("A", "Alpha", 10)), Seq(team),
       Map(team.id -> Map("A" -> live.LiveCell(Some(5), 1, full = false, 0, None))))
 
+    val bridgeOkSnap = BridgeHealthSnapshot(
+      configured = true,
+      bridgeUrl = Some("http://127.0.0.1:8082"),
+      checkedAt = Some(java.time.Instant.ofEpochSecond(1700000000L)),
+      durationSeconds = Some(0.0025),
+      localDb = Some(LocalDbIdentity("teacherweb", Some("127.0.0.1:5432"), fromServer = true)),
+      ping = Some(BridgePingOk(BridgePingResponse(
+        ok = true,
+        frontendId = "teacherweb",
+        database = "teacherweb",
+        databaseServer = Some("127.0.0.1:5432"),
+        directorConnected = true,
+        pgListenConnected = true,
+        storage = BridgeStoragePing(ok = true, mode = "auth", Some("2026-12-16T23:00:00Z"), Some(1.2), None, None)
+      ), 2.5))
+    )
+    val bridgeMismatchSnap = bridgeOkSnap.copy(
+      localDb = Some(LocalDbIdentity("teacherweb_test", Some("127.0.0.1:5432"), fromServer = true))
+    )
+
     val pages: Seq[(String, String)] = Seq(
       "sendsolution" -> views.html.sendsolution(loggedIn, submitForm, Problems.forForm(Seq(Problem(3, "A", "Alpha", 1, 10))), Compilers.forForm(Seq(Compiler(1, "C++", "g++")))).body,
       "sendwithinput" -> views.html.sendwithinput(loggedIn, evalForm, Compilers.forForm(Seq(Compiler(1, "C++", "g++"))), Seq(evalEntry)).body,
@@ -196,11 +221,19 @@ class I18nSpec extends AnyFunSuite {
       "admin/postclarification" -> views.html.admin.postclarification(Some(1L), postClrForm, Seq("" -> ruMessages("label.selectProblem")), selected).body,
       "admin/postanswer" -> views.html.admin.postanswer(answerForm, clrReq, Nil, selected).body,
       "admin/contester" -> views.html.admin.contester(selected).body,
+      "admin/contester-with-bridge" -> views.html.admin.contester(selected, Some(bridgeOkSnap)).body,
+      "admin/health" -> views.html.admin.health(bridgeOkSnap, Some(selected)).body,
+      "admin/health-mismatch" -> views.html.admin.health(bridgeMismatchSnap, Some(selected)).body,
       "admin/participants" -> views.html.admin.participants(Seq(RoundParticipant(1, 7, "Иван", "Школа", "Город", "u1", isActive = true, None)), selected).body,
       "admin/languages" -> views.html.admin.languages(Some(1 -> "2026"), Seq(SeasonLanguage(1, "C++", "g++")), Nil, Some(selected)).body,
       "admin/showsubmit" -> views.html.admin.showsubmit(subDetails, selected, Map.empty, runs, Some(100L), testRows).body,
       "admin/login" -> views.html.admin.login(authForm).body
     )
+
+    val pageMap = pages.toMap
+    assert(pageMap("admin/health").contains("panel-success") && pageMap("admin/health").contains("Совпадает"))
+    assert(pageMap("admin/health-mismatch").contains("panel-danger") && pageMap("admin/health-mismatch").contains("bridge-db-mismatch-alert"))
+    assert(pageMap("admin/contester-with-bridge").contains("bridge-health-panel") && pageMap("admin/contester-with-bridge").contains("/admin/health"))
 
     val forbidden = Seq(
       "Logout", "Browse...", "Custom tests", "Extra pages", "Open connections",

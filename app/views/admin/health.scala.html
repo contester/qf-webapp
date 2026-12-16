@@ -1,0 +1,33 @@
+@(snapshot: models.BridgeHealthSnapshot, contest: Option[SelectedContest] = None)(implicit flash: Flash, messages: Messages, request: RequestHeader)
+@navlinks = {
+<li><a href="@controllers.routes.AdminApplication.index">@messages("status")</a></li>
+<li><a href="@controllers.routes.AdminApplication.languages(None)">@messages("admin.languages")</a></li>
+<li class="active"><a href="#">@messages("admin.health")</a></li>
+}
+@topbarStyles = {
+<link href="@routes.Assets.versioned("css/topbar.css")" rel="stylesheet">
+}
+@bodyContent = {
+@flash.get("success").map { message =>
+<div class="alert alert-success" role="alert">@message</div>
+}
+@flash.get("error").map { message =>
+<div class="alert alert-danger" role="alert">@message</div>
+}
+@bridgeHealthPanel(snapshot, contest.map(_.contest.id), Some("health"), showFullPageLink = false)
+}
+@contest match {
+case Some(selected) => {
+@adminmain(tab = "health", contest = selected) {
+@bodyContent
+}
+}
+case None => {
+@base(messages("admin.health"), styles = topbarStyles) {
+@navbar(Some(routes.AdminAuthForms.logout), "navbar-warning")(navlinks)
+<div class="container">
+@bodyContent
+</div>
+}
+}
+}

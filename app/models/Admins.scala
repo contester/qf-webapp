@@ -96,6 +96,7 @@ object AdminNavlinkMatch {
       case "contester" => routes.AdminApplication.contester(_)
       case "participants" => routes.AdminApplication.participants(_)
       case "languages" => cid => routes.AdminApplication.languages(Some(cid))
+      case "health" => cid => routes.AdminApplication.health(Some(cid))
       case _ => routes.AdminApplication.submits(_, None, None, None)
     }
 }

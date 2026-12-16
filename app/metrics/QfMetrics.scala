@@ -455,6 +455,24 @@ final class QfMetrics private (registerJvm: Boolean, appVersion: String) {
       cb.call(tracker.sessionChainCount.toDouble)
     }
   }
+
+  def registerBridgeHealth(snapshotFn: () => models.BridgeHealthSnapshot): Unit = {
+    callbackGauge("qf_webapp_bridge_up", "1 when bridge-teacherweb /api/v1/ping succeeded and matches the local database, else 0.") { cb =>
+      cb.call(if (snapshotFn().up) 1.0 else 0.0)
+    }
+    callbackGauge("qf_webapp_bridge_db_match", "1 when bridge-teacherweb database identity matches the local database, else 0.") { cb =>
+      cb.call(if (snapshotFn().dbMatch.contains(true)) 1.0 else 0.0)
+    }
+    callbackGauge("qf_webapp_bridge_storage_up", "1 when bridge-teacherweb reports crabfiler storage ok, else 0.") { cb =>
+      cb.call(if (snapshotFn().storageUp.contains(true)) 1.0 else 0.0)
+    }
+    callbackGauge("qf_webapp_bridge_probe_timestamp_seconds", "Unix epoch seconds of the most recent bridge-teacherweb health probe (0 if none).") { cb =>
+      cb.call(snapshotFn().checkedAt.map(t => t.toEpochMilli / 1000.0).getOrElse(0.0))
+    }
+    callbackGauge("qf_webapp_bridge_probe_duration_seconds", "Duration of the most recent bridge-teacherweb health probe in seconds (0 if none).") { cb =>
+      cb.call(snapshotFn().durationSeconds.getOrElse(0.0))
+    }
+  }
 }
 
 object QfMetrics {

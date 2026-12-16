@@ -36,6 +36,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
                              monitorModel: Monitor,
                              statusActorModel: StatusActorModel,
                                   bridgeOutputs: models.BridgeOutputs,
+                        bridgeHealth: models.BridgeHealthMonitor,
                         liveHooks: live.LiveHooks,
                         liveMonitor: live.LiveMonitorRef,
                         stats: live.ConnectionStats,
@@ -65,9 +66,53 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   // How many connections each feed has, for global admins: the page, and the stream it is updated by.
   def contester(contestId: Int) = silhouette.SecuredAction(AdminPermissions.withSuperAdmin).async { implicit request => withRounds {
     getSelectedContests(contestId, request.identity).map { contest =>
-      Ok(html.admin.contester(contest)).withHeaders(LiveStreams.pageHeaders: _*)
+      Ok(html.admin.contester(contest, Some(bridgeHealth.snapshot()), Some(request.flash))).withHeaders(LiveStreams.pageHeaders: _*)
     }
   }}
+
+  /** Bridge health and database-identity diagnostics page (works even when no current rounds exist). */
+  def health(contest: Option[Int] = None) = silhouette.SecuredAction(AdminPermissions.withSuperAdmin).async { implicit request =>
+    getAllContests.map { all =>
+      val selected = SelectedContest.choose(all, contest.getOrElse(0), request.identity)
+      Ok(html.admin.health(bridgeHealth.snapshot(), selected))
+    }
+  }
+
+  /** Triggers a live bridge probe (?refresh=1) and redirects back with a status flash. */
+  def probeBridge(contest: Option[Int] = None, returnTo: Option[String] = None) =
+    silhouette.SecuredAction(AdminPermissions.withSuperAdmin).async { implicit request =>
+      val back = (returnTo, contest) match {
+        case (Some("contester"), Some(cid)) => Redirect(routes.AdminApplication.contester(cid))
+        case _ => Redirect(routes.AdminApplication.health(contest))
+      }
+      bridgeHealth.probeNow(refreshBridge = true).map { snap =>
+        val (flashKey, flashMsg) = snap.ping match {
+          case Some(BridgePingUnconfigured) =>
+            "error" -> request2Messages(request)("admin.health.flash.unconfigured")
+          case Some(BridgePingOk(resp, _)) if snap.dbMatch.contains(false) =>
+            val localStr = snap.localDb.map(BridgeHealthMonitor.formatLocalDb).getOrElse("?")
+            val bridgeStr = BridgeHealthMonitor.formatBridgeDb(resp)
+            "error" -> request2Messages(request)("admin.health.flash.dbMismatch", localStr, bridgeStr)
+          case Some(BridgePingOk(resp, _)) if !resp.ok || !resp.storage.ok =>
+            val detail = resp.storage.error.orElse(resp.storage.errorKind)
+              .getOrElse(request2Messages(request)("admin.health.status.degraded"))
+            "error" -> request2Messages(request)("admin.health.flash.storageError", detail)
+          case Some(BridgePingOk(_, durMs)) if snap.dbMatch.contains(true) =>
+            val msStr = String.format(java.util.Locale.ROOT, "%.1f", Double.box(durMs))
+            "success" -> request2Messages(request)("admin.health.flash.ok", msStr)
+          case Some(BridgePingOk(_, _)) =>
+            "error" -> request2Messages(request)("admin.health.flash.localDbUnknown")
+          case Some(BridgePingHttpError(status, detail, _)) =>
+            val errStr = if (detail.nonEmpty) s"HTTP $status: $detail" else s"HTTP $status"
+            "error" -> request2Messages(request)("admin.health.flash.error", errStr)
+          case Some(BridgePingTransportError(message, _)) =>
+            "error" -> request2Messages(request)("admin.health.flash.error", message)
+          case None =>
+            "error" -> request2Messages(request)("admin.health.flash.error", request2Messages(request)("admin.health.notChecked"))
+        }
+        back.flashing(flashKey -> flashMsg)
+      }
+    }
 
   def contesterEvents = silhouette.SecuredAction(AdminPermissions.withSuperAdmin) { implicit request =>
     LiveStreams.response(stats.events())

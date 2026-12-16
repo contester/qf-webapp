@@ -1,4 +1,4 @@
-@(contest: SelectedContest)(implicit request: RequestHeader, messages: Messages)
+@(contest: SelectedContest, bridgeHealth: Option[models.BridgeHealthSnapshot] = None, flashOpt: Option[Flash] = None)(implicit request: RequestHeader, messages: Messages)
 @* Live connection counts per contest and feed, for global admins; filled by the stream. *@
 @scripts = {
 <script type="text/javascript">
@@ -6,6 +6,14 @@ $(function() { listenOnContester('@routes.AdminApplication.contesterEvents.url',
 </script>
 }
 @adminmain(tab = "contester", contest = contest, scripts = scripts) {
+@flashOpt.map { flash =>
+    @flash.get("success").map { message =>
+        <div class="alert alert-success" role="alert">@message</div>
+    }
+    @flash.get("error").map { message =>
+        <div class="alert alert-danger" role="alert">@message</div>
+    }
+}
 <div class="panel panel-info">
     <div class="panel-heading"><h3 class="panel-title">@messages("admin.contester.heading") <span id="contester-state" class="badge badge-error">*</span></h3></div>
     <div class="panel-body">
@@ -20,4 +28,12 @@ $(function() { listenOnContester('@routes.AdminApplication.contesterEvents.url',
         </table>
     </div>
 </div>
+@bridgeHealth match {
+    case Some(snapshot) => {
+        @bridgeHealthPanel(snapshot, Some(contest.contest.id), Some("contester"), showFullPageLink = true)
+    }
+    case None => {
+        <p><a href="@controllers.routes.AdminApplication.health(Some(contest.contest.id))" class="btn btn-default btn-sm">@messages("admin.health")</a></p>
+    }
+}
 }

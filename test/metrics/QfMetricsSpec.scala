@@ -64,6 +64,22 @@ class QfMetricsSpec extends AnyFunSuite {
     m.setStatusPendingClarificationRequests(1)
     m.recordRoundClockEdge("started")
     m.recordBridgeRequest("compile", "200", 0.05)
+    m.registerBridgeHealth(() => models.BridgeHealthSnapshot(
+      configured = true,
+      bridgeUrl = Some("http://127.0.0.1:8082"),
+      checkedAt = Some(java.time.Instant.ofEpochSecond(1700000100L)),
+      durationSeconds = Some(0.015),
+      localDb = Some(models.LocalDbIdentity("teacherweb", None, fromServer = true)),
+      ping = Some(models.BridgePingOk(models.BridgePingResponse(
+        ok = true,
+        frontendId = "teacherweb",
+        database = "teacherweb",
+        databaseServer = None,
+        directorConnected = true,
+        pgListenConnected = true,
+        storage = models.BridgeStoragePing(ok = true, mode = "auth", None, None, None, None)
+      ), 15.0))
+    ))
     m.setPalevoBacklogSize(4)
     m.recordPalevoEvent("contest_starting", "delivered")
     m.recordPalevoRetry()
@@ -110,6 +126,11 @@ class QfMetricsSpec extends AnyFunSuite {
       "qf_webapp_round_clock_edges_total{edge=\"started\"} 1.0",
       "qf_webapp_bridge_requests_total{endpoint=\"compile\",status=\"200\"} 1.0",
       "qf_webapp_bridge_request_duration_seconds_bucket{",
+      "qf_webapp_bridge_up 1.0",
+      "qf_webapp_bridge_db_match 1.0",
+      "qf_webapp_bridge_storage_up 1.0",
+      "qf_webapp_bridge_probe_timestamp_seconds 1.7000001E9",
+      "qf_webapp_bridge_probe_duration_seconds 0.015",
       "qf_webapp_palevo_backlog_size 4.0",
       "qf_webapp_palevo_events_total{event_type=\"contest_starting\",outcome=\"delivered\"} 1.0",
       "qf_webapp_palevo_retries_total 1.0",
