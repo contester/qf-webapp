@@ -59,10 +59,12 @@ case class BridgeHealthSnapshot(
   def dbMatch: Option[Boolean] = (ping, localDb) match {
     case (Some(BridgePingOk(r, _)), Some(ldb)) =>
       val dbSame = r.database == ldb.database
-      val serverSame = (r.databaseServer.map(_.trim).filter(_.nonEmpty), ldb.serverAddr.map(_.trim).filter(_.nonEmpty)) match {
-        case (Some(rs), Some(ls)) => rs == ls
-        case _ => true
-      }
+      val serverSame =
+        if (!ldb.fromServer) true
+        else (r.databaseServer.map(_.trim).filter(_.nonEmpty), ldb.serverAddr.map(_.trim).filter(_.nonEmpty)) match {
+          case (Some(rs), Some(ls)) => rs == ls
+          case _ => true
+        }
       Some(dbSame && serverSame)
     case _ => None
   }

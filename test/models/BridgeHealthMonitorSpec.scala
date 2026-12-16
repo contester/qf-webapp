@@ -284,6 +284,24 @@ class BridgeHealthMonitorSpec extends AnyFunSuite with BeforeAndAfterAll {
       val noSrv = Await.result(mon.probeNow(), 5.seconds)
       assert(noSrv.up && noSrv.dbMatch.contains(true))
 
+      // 2b. JDBC URL fallback (fromServer = false, hostname) skips IP-vs-hostname serverAddr comparison
+      val urlFallbackMatchMon = new BridgeHealthMonitor(
+        new BridgeOutputs(Some(BridgeConfig(baseUrl, "good-token")), ws, metrics),
+        () => Future.successful(Some(LocalDbIdentity("teacherweb", Some("lwcpgsql.sgu.ru:5432"), fromServer = false))),
+        system.scheduler
+      )
+      responseMode = "ok"
+      val urlFallbackOk = Await.result(urlFallbackMatchMon.probeNow(), 5.seconds)
+      assert(urlFallbackOk.up && urlFallbackOk.dbMatch.contains(true))
+
+      val urlFallbackMismatchMon = new BridgeHealthMonitor(
+        new BridgeOutputs(Some(BridgeConfig(baseUrl, "good-token")), ws, metrics),
+        () => Future.successful(Some(LocalDbIdentity("teacherweb_test", Some("lwcpgsql.sgu.ru:5432"), fromServer = false))),
+        system.scheduler
+      )
+      val urlFallbackMismatch = Await.result(urlFallbackMismatchMon.probeNow(), 5.seconds)
+      assert(!urlFallbackMismatch.up && urlFallbackMismatch.dbMatch.contains(false))
+
       // 3. DB name mismatch
       responseMode = "db_mismatch"
       val dbMismatch = Await.result(mon.probeNow(), 5.seconds)
