@@ -2,7 +2,7 @@ package models
 
 import com.typesafe.config.ConfigFactory
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{Disqualified, NotRated, Team, Unrated}
+import org.stingray.contester.dbmodel.{Disqualified, DisqualifiedDisplay, NotRated, Team, Unrated}
 import slick.basic.DatabaseConfig
 import slick.jdbc.JdbcProfile
 
@@ -135,6 +135,26 @@ class ContestRoundsDbSpec extends AnyFunSuite {
       exec(sqlu"update participants set unrated = null where id = $p")
     }
   }
+
+  test("disqualified_display reads hidden, bottom and in_place from contest_rounds") {
+    assume(url.isDefined)
+    val round = seedRound
+    val orig = await(db.run(sql"select disqualified_display from contest_rounds where id = $round".as[String].head))
+    try {
+      for ((dbVal, expected) <- Seq(
+        "hidden" -> DisqualifiedDisplay.Hidden,
+        "bottom" -> DisqualifiedDisplay.Bottom,
+        "in_place" -> DisqualifiedDisplay.InPlace)) {
+        exec(sqlu"update contest_rounds set disqualified_display = $dbVal where id = $round")
+        val fromList = await(Rounds.currentRounds(db)).find(_.id == round).getOrElse(fail(s"round $round missing"))
+        val fromOne = await(Rounds.currentRound(db, round)).getOrElse(fail(s"round $round missing"))
+        assert(fromList.disqualifiedDisplay == expected, dbVal)
+        assert(fromOne.disqualifiedDisplay == expected, dbVal)
+      }
+    } finally {
+      exec(sqlu"update contest_rounds set disqualified_display = $orig where id = $round")
+    }
+  }
 }
 
 class RoundNameSpec extends AnyFunSuite {
@@ -156,11 +176,27 @@ class TeamNamesSpec extends AnyFunSuite {
     assert(team.teamDisplayName == "Ivan Petrov (School 1, Tomsk)")
   }
 
-  test("disqualified is not rated and on no board; not rated stays on the board") {
+  test("disqualified is not rated and disabled; not rated is not disabled") {
     assert(!team.notRated && !team.disqualified && !team.disabled)
     val nr = team.copy(unrated = Some(NotRated))
     assert(nr.notRated && !nr.disqualified && !nr.disabled)
     val dq = team.copy(unrated = Some(Disqualified))
     assert(dq.notRated && dq.disqualified && dq.disabled)
+  }
+}
+
+class DisqualifiedDisplaySpec extends AnyFunSuite {
+  test("toDb, fromDb, adminEffective, and unknown value rejection") {
+    assert(DisqualifiedDisplay.toDb(DisqualifiedDisplay.Hidden) == "hidden")
+    assert(DisqualifiedDisplay.toDb(DisqualifiedDisplay.Bottom) == "bottom")
+    assert(DisqualifiedDisplay.toDb(DisqualifiedDisplay.InPlace) == "in_place")
+    assert(DisqualifiedDisplay.fromDb("hidden") == DisqualifiedDisplay.Hidden)
+    assert(DisqualifiedDisplay.fromDb("bottom") == DisqualifiedDisplay.Bottom)
+    assert(DisqualifiedDisplay.fromDb("in_place") == DisqualifiedDisplay.InPlace)
+    assertThrows[IllegalArgumentException](DisqualifiedDisplay.fromDb("bogus"))
+
+    assert(DisqualifiedDisplay.Hidden.adminEffective == DisqualifiedDisplay.Bottom)
+    assert(DisqualifiedDisplay.Bottom.adminEffective == DisqualifiedDisplay.Bottom)
+    assert(DisqualifiedDisplay.InPlace.adminEffective == DisqualifiedDisplay.InPlace)
   }
 }

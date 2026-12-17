@@ -6,7 +6,7 @@ import akka.testkit.{TestKit, TestProbe}
 import com.typesafe.config.ConfigFactory
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuiteLike
-import org.stingray.contester.dbmodel.{Disqualified, NotRated}
+import org.stingray.contester.dbmodel.{Disqualified, DisqualifiedDisplay, NotRated}
 import play.api.libs.json.JsValue
 
 import scala.concurrent.Promise
@@ -31,9 +31,13 @@ class LiveTeamChangeSpec extends TestKit(ActorSystem("LiveTeamChangeSpec", Confi
   private def places(b: JsValue): Seq[(Int, Option[Int])] =
     (b \ "rows").as[Seq[JsValue]].map(r => ((r \ "team").as[Int], (r \ "place").asOpt[Int]))
 
-  private def open(): (Fixture, TestProbe) = {
-    val f = new Fixture(running, subs = Map(1 -> subs))
-    val p = f.subscribe(JoinAdmin(1))
+  private def dqFlag(b: JsValue, teamId: Int): Option[Boolean] =
+    (b \ "rows").as[Seq[JsValue]].find(r => (r \ "team").as[Int] == teamId).flatMap(r => (r \ "disqualified").asOpt[Boolean])
+
+  private def open(mode: DisqualifiedDisplay = DisqualifiedDisplay.Hidden, join: Int => Join = JoinAdmin): (Fixture, TestProbe) = {
+    val c = contest().copy(disqualifiedDisplay = mode)
+    val f = new Fixture(running, rows = Seq(c), subs = Map(1 -> subs))
+    val p = f.subscribe(join(1))
     assert(places(next(p, "board")) == Seq((1, Some(1)), (2, Some(2)), (3, Some(3))))
     (f, p)
   }
@@ -54,13 +58,78 @@ class LiveTeamChangeSpec extends TestKit(ActorSystem("LiveTeamChangeSpec", Confi
     f.stop()
   }
 
-  test("a disqualification removes the row (a board event without it); undoing it brings the row back") {
+  test("admin monitor sees a disqualification move to the bottom as a row event, and undoing brings it back") {
     val (f, p) = open()
     change(f, teams.map(t => if (t.id == 1) t.copy(unrated = Some(Disqualified)) else t))
-    assert(places(next(p, "board")) == Seq((2, Some(1)), (3, Some(2))))
+    val dqRow = next(p, "row")
+    assert((dqRow \ "team").as[Int] == 1 && (dqRow \ "pos").as[Int] == 2)
+    assert((dqRow \ "row" \ "place").asOpt[Int].isEmpty && (dqRow \ "row" \ "disqualified").asOpt[Boolean].contains(true))
+    assert((dqRow \ "rankFrom").as[Int] == 0 && (dqRow \ "ranks").as[Seq[JsValue]].map(_.asOpt[Int]) == Seq(Some(1), Some(2), None))
+    assert(places(next(f.subscribe(JoinAdmin(1)), "board")) == Seq((2, Some(1)), (3, Some(2)), (1, None)))
+    assert(dqFlag(next(f.subscribe(JoinAdmin(1)), "board"), 1).contains(true))
+
     change(f, teams)
-    assert(places(next(p, "board")) == Seq((1, Some(1)), (2, Some(2)), (3, Some(3))))
+    val backRow = next(p, "row")
+    assert((backRow \ "team").as[Int] == 1 && (backRow \ "pos").as[Int] == 0 && (backRow \ "row" \ "place").asOpt[Int].contains(1))
+    assert((backRow \ "row" \ "disqualified").asOpt[Boolean].isEmpty)
+    assert((backRow \ "ranks").as[Seq[JsValue]].map(_.asOpt[Int]) == Seq(Some(1), Some(2), Some(3)))
     assert(f.loads.get == 1)
+    f.stop()
+  }
+
+  test("contestant JoinTeam under Hidden drops DQ as a board event, ignores DQ submits, and restores when undone") {
+    val (f, tm) = open(DisqualifiedDisplay.Hidden, JoinTeam)
+    val adm = f.subscribe(JoinAdmin(1))
+    next(adm, "board")
+
+    change(f, teams.map(t => if (t.id == 1) t.copy(unrated = Some(Disqualified)) else t))
+    assert(places(next(tm, "board")) == Seq((2, Some(1)), (3, Some(2))))
+    assert((next(adm, "row") \ "team").as[Int] == 1)
+
+    // Submits by the DQ team reach admin, never team under Hidden.
+    f.actor ! Arrived(1, rec(10, 1, "B", running))
+    next(adm, "row")
+    f.actor ! Finished(1, 10, compiled = true, Some(10.0))
+    next(adm, "row")
+    tm.expectNoMessage(250.millis)
+
+    change(f, teams)
+    val back = next(tm, "board")
+    assert(places(back) == Seq((1, Some(1)), (2, Some(2)), (3, Some(3))))
+    assert(best(cellJs(back, 1, "B")).contains("10"))
+    next(adm, "row")
+    assert(f.loads.get == 1)
+    f.stop()
+  }
+
+  test("contestant JoinTeam under Bottom sees DQ move to bottom and back") {
+    val (f, tm) = open(DisqualifiedDisplay.Bottom, JoinTeam)
+    change(f, teams.map(t => if (t.id == 1) t.copy(unrated = Some(Disqualified)) else t))
+    val dqRow = next(tm, "row")
+    assert((dqRow \ "team").as[Int] == 1 && (dqRow \ "pos").as[Int] == 2)
+    assert((dqRow \ "row" \ "disqualified").asOpt[Boolean].contains(true))
+    assert((dqRow \ "row" \ "place").asOpt[Int].isEmpty)
+    assert((dqRow \ "ranks").as[Seq[JsValue]].map(_.asOpt[Int]) == Seq(Some(1), Some(2), None))
+
+    change(f, teams)
+    val backRow = next(tm, "row")
+    assert((backRow \ "team").as[Int] == 1 && (backRow \ "pos").as[Int] == 0 && (backRow \ "row" \ "place").asOpt[Int].contains(1))
+    f.stop()
+  }
+
+  test("contestant JoinTeam under InPlace keeps DQ at score position without place and shifts rated places") {
+    val (f, tm) = open(DisqualifiedDisplay.InPlace, JoinTeam)
+    change(f, teams.map(t => if (t.id == 1) t.copy(unrated = Some(Disqualified)) else t))
+    val dqRow = next(tm, "row")
+    assert((dqRow \ "team").as[Int] == 1 && (dqRow \ "pos").as[Int] == 0)
+    assert((dqRow \ "row" \ "disqualified").asOpt[Boolean].contains(true))
+    assert((dqRow \ "row" \ "place").asOpt[Int].isEmpty)
+    assert((dqRow \ "rankFrom").as[Int] == 0 && (dqRow \ "ranks").as[Seq[JsValue]].map(_.asOpt[Int]) == Seq(None, Some(1), Some(2)))
+
+    change(f, teams)
+    val backRow = next(tm, "row")
+    assert((backRow \ "team").as[Int] == 1 && (backRow \ "pos").as[Int] == 0 && (backRow \ "row" \ "place").asOpt[Int].contains(1))
+    assert((backRow \ "ranks").as[Seq[JsValue]].map(_.asOpt[Int]) == Seq(Some(1), Some(2), Some(3)))
     f.stop()
   }
 

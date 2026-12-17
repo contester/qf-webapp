@@ -36,6 +36,9 @@ trait MyPostgresProfile extends ExPostgresProfile
     /** `participants.unrated`, the PG enum `credential_unrated`; NULL (None) is a rated participant. */
     implicit val unratedTypeMapper: slick.jdbc.JdbcType[Unrated] =
       createEnumJdbcType[Unrated]("credential_unrated", Unrated.toDb, Unrated.fromDb, quoteName = false)
+    /** `contest_rounds.disqualified_display`, stored as text (`hidden`, `bottom`, `in_place`). */
+    implicit val disqualifiedDisplayTypeMapper: slick.jdbc.JdbcType[DisqualifiedDisplay] =
+      MappedColumnType.base[DisqualifiedDisplay, String](DisqualifiedDisplay.toDb, DisqualifiedDisplay.fromDb)
     implicit val strListTypeMapper = new SimpleArrayJdbcType[String]("text").to(_.toList)
     implicit val playJsonArrayTypeMapper =
       new AdvancedArrayJdbcType[JsValue](pgjson,

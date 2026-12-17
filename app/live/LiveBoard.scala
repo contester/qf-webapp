@@ -1,7 +1,7 @@
 package live
 
 import models.{Board, ProblemColumn, TeamRow}
-import org.stingray.contester.dbmodel.Team
+import org.stingray.contester.dbmodel.{DisqualifiedDisplay, Team}
 
 /** A row of the live board: the team, its non-empty cells by problem id, its total and its place (None: not rated). */
 case class LiveRow(team: Team, cells: Map[String, LiveCell], total: Double, place: Option[Int]) {
@@ -17,21 +17,21 @@ case class RowOut(change: RowChange) extends BoardOut
 case class WholeOut(board: LiveBoard) extends BoardOut
 
 /**
-  * The points board as the admin live monitor shows it, ranked by Board.rank: total descending, shared places with a
-  * skip (1, 1, 3), not rated teams after the ranked ones without a place, disqualified teams left out.
+  * The points board as a live monitor shows it, ranked by Board.rank: total descending, shared places with a
+  * skip (1, 1, 3), not rated teams after the ranked ones without a place, disqualified teams displayed per `dqDisplay`.
   */
-case class LiveBoard(problems: Seq[ProblemColumn], rows: Vector[LiveRow]) {
+case class LiveBoard(problems: Seq[ProblemColumn], rows: Vector[LiveRow], dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden) {
   def rowOf(teamId: Int): Option[LiveRow] = rows.find(_.team.id == teamId)
 
-  /** The team's row with these cells (a new team is added; a disqualified one leaves the board), re-ranked. */
+  /** The team's row with these cells (a new team is added; a disqualified one leaves or moves per `dqDisplay`), re-ranked. */
   def update(team: Team, cells: Map[String, LiveCell]): (LiveBoard, Option[BoardOut]) =
     if (rowOf(team.id).exists(r => r.cells == cells && r.team == team)) (this, None)
-    else changeTo(LiveBoard.of(problems, rows.filterNot(_.team.id == team.id).map(r => r.team -> r.cells) :+ (team -> cells)), team.id)
+    else changeTo(LiveBoard.of(problems, rows.filterNot(_.team.id == team.id).map(r => r.team -> r.cells) :+ (team -> cells), dqDisplay), team.id)
 
   /** The board without this team (its credential is gone). */
   def remove(teamId: Int): (LiveBoard, Option[BoardOut]) =
     if (rowOf(teamId).isEmpty) (this, None)
-    else changeTo(LiveBoard.of(problems, rows.filterNot(_.team.id == teamId).map(r => r.team -> r.cells)), teamId)
+    else changeTo(LiveBoard.of(problems, rows.filterNot(_.team.id == teamId).map(r => r.team -> r.cells), dqDisplay), teamId)
 
   private def changeTo(next: LiveBoard, teamId: Int): (LiveBoard, Option[BoardOut]) = {
     val oldPos = rows.indexWhere(_.team.id == teamId)
@@ -51,14 +51,16 @@ object LiveBoard {
   val empty: LiveBoard = LiveBoard(Nil, Vector.empty)
 
   /** The board of these teams and their cells, ranked by Board.rank. */
-  def of(problems: Seq[ProblemColumn], teams: Seq[(Team, Map[String, LiveCell])]): LiveBoard = {
+  def of(problems: Seq[ProblemColumn], teams: Seq[(Team, Map[String, LiveCell])],
+         dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden): LiveBoard = {
     val cells = teams.map { case (t, c) => t.id -> c.filterNot(_._2.isEmpty) }.toMap
     val ranked = Board.rank(teams.map { case (t, _) =>
       TeamRow(t, problems.map(p => cells(t.id).getOrElse(p.id, LiveCell.Empty).points))
-    })
-    LiveBoard(problems, ranked.map(r => LiveRow(r.team, cells(r.team.id), r.total, r.place)).toVector)
+    }, dqDisplay)
+    LiveBoard(problems, ranked.map(r => LiveRow(r.team, cells(r.team.id), r.total, r.place)).toVector, dqDisplay)
   }
 
-  def build(problems: Seq[ProblemColumn], teams: Seq[Team], cells: Map[Int, Map[String, LiveCell]]): LiveBoard =
-    of(problems, teams.map(t => t -> cells.getOrElse(t.id, Map.empty[String, LiveCell])))
+  def build(problems: Seq[ProblemColumn], teams: Seq[Team], cells: Map[Int, Map[String, LiveCell]],
+            dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden): LiveBoard =
+    of(problems, teams.map(t => t -> cells.getOrElse(t.id, Map.empty[String, LiveCell])), dqDisplay)
 }

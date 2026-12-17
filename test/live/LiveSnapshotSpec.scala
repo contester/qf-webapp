@@ -52,7 +52,7 @@ class LiveSnapshotSpec extends TestKit(ActorSystem("LiveSnapshotSpec", ConfigFac
 
     val after = new Fixture(late, subs = Map(1 -> subs))
     val bAfter = snapshot(after, JoinTeam(1))
-    assert(bAfter == boardOf(contest(), subs))
+    assert(bAfter == teamBoardOf(contest(), subs))
     assert(LiveJson.board(bAfter) == next(after.subscribe(JoinTeam(1)), "board"))
     after.stop()
   }

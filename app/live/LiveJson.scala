@@ -24,7 +24,8 @@ object LiveJson {
       "school" -> r.team.schoolWithCity,
       "place" -> place(r.place),
       "total" -> formatPoints(r.total),
-      "cells" -> JsObject(r.cells.toSeq.sortBy(_._1).map { case (p, c) => p -> cell(c) }))
+      "cells" -> JsObject(r.cells.toSeq.sortBy(_._1).map { case (p, c) => p -> cell(c) })) ++
+      (if (r.team.disqualified) Json.obj("disqualified" -> true) else Json.obj())
 
   def board(b: LiveBoard): JsValue =
     Json.obj(

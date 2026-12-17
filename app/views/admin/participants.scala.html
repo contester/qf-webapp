@@ -1,3 +1,4 @@
+@import org.stingray.contester.dbmodel.DisqualifiedDisplay
 @(participants: Seq[RoundParticipant], contest: SelectedContest)(implicit flash: Flash, messages: Messages, request: RequestHeader)
 @adminmain(tab = "participants", contest = contest) {
 @flash.get("success").map { message =>
@@ -10,6 +11,11 @@
     <div class="panel-heading"><h3 class="panel-title">@messages("admin.participants.heading", contest.contest.name)</h3></div>
     <div class="panel-body">
         <p class="text-muted">@messages("admin.participants.hint")</p>
+        <p class="text-muted">@messages("admin.participants.dqMode", contest.contest.disqualifiedDisplay match {
+            case DisqualifiedDisplay.Hidden => messages("admin.disqualifiedDisplay.hidden")
+            case DisqualifiedDisplay.Bottom => messages("admin.disqualifiedDisplay.bottom")
+            case DisqualifiedDisplay.InPlace => messages("admin.disqualifiedDisplay.in_place")
+        })</p>
         <table id="participants" class="table table-condensed table-bordered">
             <thead><tr>
                 <th>@messages("admin.participants.number")</th><th>@messages("admin.participants.name")</th>

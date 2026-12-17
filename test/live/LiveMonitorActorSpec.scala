@@ -12,7 +12,7 @@ import com.typesafe.config.ConfigFactory
 import org.joda.time.DateTime
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuiteLike
-import org.stingray.contester.dbmodel.{Contest, Disqualified, NotRated}
+import org.stingray.contester.dbmodel.{Contest, Disqualified, DisqualifiedDisplay, NotRated}
 import actors.{RoundClock, RoundClockActor}
 import palevo.{ContestEnding, ContestRescheduled, ContestStarting, FinalStandings, FirstSolveContest, JuryAudience, PalevoEvent, PalevoSink, PublicAudience}
 import play.api.libs.EventSource.Event
@@ -455,11 +455,14 @@ class LiveMonitorActorSpec extends TestKit(ActorSystem("LiveMonitorActorSpec", C
     val probe = TestProbe()
     probe.send(f.actor, Snapshot(JoinTeam(1)))
     val snap = probe.expectMsgType[LiveBoard](5.seconds)
-    assert(snap == LiveBoard.build(Nil, ts, Map.empty))
+    assert(snap == LiveBoard.build(Nil, ts, Map.empty, DisqualifiedDisplay.Hidden))
 
     val ab = next(f.subscribe(JoinAdmin(1)), "board")
     assert((ab \ "problems").as[Seq[JsValue]].map(p => (p \ "id").as[String]) == problemIds)
     assert(best(cellJs(ab, 1, "A")).contains("10"))
+    val aRows = (ab \ "rows").as[Seq[JsValue]]
+    assert(aRows.map(r => ((r \ "team").as[Int], (r \ "place").asOpt[Int], (r \ "disqualified").asOpt[Boolean])) ==
+      Seq((1, Some(1), None), (2, Some(2), None), (3, Some(2), None), (4, None, None), (5, None, Some(true))))
     f.stop()
   }
 
@@ -548,5 +551,125 @@ class LiveMonitorActorSpec extends TestKit(ActorSystem("LiveMonitorActorSpec", C
     probe.send(f.actor, Snapshot(JoinTeam(42)))
     probe.expectMsgType[akka.actor.Status.Failure](5.seconds)
     f.stop()
+  }
+
+  test("before the start teamsOnly respects Bottom and InPlace for JoinTeam and Snapshot(JoinTeam)") {
+    val ts = teams :+ team(4).copy(unrated = Some(NotRated)) :+ team(5).copy(unrated = Some(Disqualified))
+    for (mode <- Seq(DisqualifiedDisplay.Bottom, DisqualifiedDisplay.InPlace)) {
+      val c = contest().copy(disqualifiedDisplay = mode)
+      val f = new Fixture(t0.minusMinutes(5), rows = Seq(c), overrideData = Map(1 -> ContestData(problems, ts, Nil)))
+      val tb = next(f.subscribe(JoinTeam(1)), "board")
+      assert((tb \ "problems").as[Seq[JsValue]].isEmpty)
+      val tbRows = (tb \ "rows").as[Seq[JsValue]]
+      val expectedOrder = mode match {
+        case DisqualifiedDisplay.Bottom => Seq((1, Some(1), None), (2, Some(1), None), (3, Some(1), None), (4, None, None), (5, None, Some(true)))
+        case _ => Seq((1, Some(1), None), (2, Some(1), None), (3, Some(1), None), (5, None, Some(true)), (4, None, None))
+      }
+      assert(tbRows.map(r => ((r \ "team").as[Int], (r \ "place").asOpt[Int], (r \ "disqualified").asOpt[Boolean])) == expectedOrder)
+
+      val probe = TestProbe()
+      probe.send(f.actor, Snapshot(JoinTeam(1)))
+      assert(probe.expectMsgType[LiveBoard](5.seconds) == LiveBoard.build(Nil, ts, Map.empty, mode))
+      f.stop()
+    }
+  }
+
+  test("JoinAdmin vs JoinTeam snapshots and streams across Hidden, Bottom, and InPlace while running") {
+    val ts = teams :+ team(4).copy(unrated = Some(Disqualified))
+    val subs = Seq(rec(1, 1, "A", running, pts(5)), rec(2, 4, "A", running, ok))
+
+    for (mode <- Seq(DisqualifiedDisplay.Hidden, DisqualifiedDisplay.Bottom, DisqualifiedDisplay.InPlace)) {
+      val c = contest().copy(disqualifiedDisplay = mode)
+      val f = new Fixture(running, rows = Seq(c), overrideData = Map(1 -> ContestData(problems, ts, subs)))
+      val adm = f.subscribe(JoinAdmin(1))
+      val tm = f.subscribe(JoinTeam(1))
+      val ab = next(adm, "board")
+      val tb = next(tm, "board")
+
+      val probe = TestProbe()
+      probe.send(f.actor, Snapshot(JoinAdmin(1)))
+      assert(LiveJson.board(probe.expectMsgType[LiveBoard](5.seconds)) == ab)
+      probe.send(f.actor, Snapshot(JoinTeam(1)))
+      assert(LiveJson.board(probe.expectMsgType[LiveBoard](5.seconds)) == tb)
+
+      def rowOrder(b: JsValue) = (b \ "rows").as[Seq[JsValue]].map(r => ((r \ "team").as[Int], (r \ "place").asOpt[Int], (r \ "disqualified").asOpt[Boolean]))
+
+      mode match {
+        case DisqualifiedDisplay.Hidden =>
+          assert(rowOrder(ab) == Seq((1, Some(1), None), (2, Some(2), None), (3, Some(2), None), (4, None, Some(true))))
+          assert(rowOrder(tb) == Seq((1, Some(1), None), (2, Some(2), None), (3, Some(2), None)))
+        case DisqualifiedDisplay.Bottom =>
+          assert(rowOrder(ab) == Seq((1, Some(1), None), (2, Some(2), None), (3, Some(2), None), (4, None, Some(true))))
+          assert(tb == ab)
+        case DisqualifiedDisplay.InPlace =>
+          assert(rowOrder(ab) == Seq((4, None, Some(true)), (1, Some(1), None), (2, Some(2), None), (3, Some(2), None)))
+          assert(tb == ab)
+      }
+
+      // DQ team submits: admin always gets a row event; team gets it under Bottom/InPlace, never under Hidden.
+      f.actor ! Arrived(1, rec(10, 4, "B", running))
+      assert((next(adm, "row") \ "team").as[Int] == 4)
+      mode match {
+        case DisqualifiedDisplay.Hidden => tm.expectNoMessage(200.millis)
+        case _ => assert((next(tm, "row") \ "team").as[Int] == 4)
+      }
+      f.stop()
+    }
+  }
+
+  test("ContestChanged changing disqualifiedDisplay pushes updated boards without DB reload, pre-start and running") {
+    val ts = teams :+ team(4).copy(unrated = Some(Disqualified))
+    val subs = Seq(rec(1, 1, "A", running, pts(5)), rec(2, 4, "A", running, ok))
+
+    // Running round: Hidden -> Bottom -> InPlace -> Hidden
+    val fRun = new Fixture(running, overrideData = Map(1 -> ContestData(problems, ts, subs)))
+    val adm = fRun.subscribe(JoinAdmin(1))
+    val tm = fRun.subscribe(JoinTeam(1))
+    next(adm, "board")
+    next(tm, "board")
+
+    fRun.actor ! ContestChanged(contest().copy(disqualifiedDisplay = DisqualifiedDisplay.Bottom))
+    val tmBottom = next(tm, "board")
+    assert((tmBottom \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(1, 2, 3, 4))
+    adm.expectNoMessage(200.millis)
+
+    fRun.actor ! ContestChanged(contest().copy(disqualifiedDisplay = DisqualifiedDisplay.InPlace))
+    val admInPlace = next(adm, "board")
+    val tmInPlace = next(tm, "board")
+    assert((admInPlace \ "rows").as[Seq[JsValue]].map(r => ((r \ "team").as[Int], (r \ "place").asOpt[Int])) ==
+      Seq((4, None), (1, Some(1)), (2, Some(2)), (3, Some(2))))
+    assert(tmInPlace == admInPlace)
+
+    fRun.actor ! ContestChanged(contest().copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden))
+    val admBack = next(adm, "board")
+    val tmBack = next(tm, "board")
+    assert((admBack \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(1, 2, 3, 4))
+    assert((tmBack \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(1, 2, 3))
+    assert(fRun.loads.get == 1)
+    fRun.stop()
+
+    // Pre-start round: Hidden -> Bottom pushes teamsOnly (no problem columns) to JoinTeam, nothing to JoinAdmin
+    val fPre = new Fixture(t0.minusMinutes(5), overrideData = Map(1 -> ContestData(problems, ts, subs)))
+    val preAdm = fPre.subscribe(JoinAdmin(1))
+    val preTm = fPre.subscribe(JoinTeam(1))
+    next(preAdm, "board")
+    assert((next(preTm, "board") \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(1, 2, 3))
+
+    fPre.actor ! ContestChanged(contest().copy(disqualifiedDisplay = DisqualifiedDisplay.Bottom))
+    val preTmUp = next(preTm, "board")
+    assert((preTmUp \ "problems").as[Seq[JsValue]].isEmpty)
+    assert((preTmUp \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(1, 2, 3, 4))
+    preAdm.expectNoMessage(200.millis)
+
+    // Simultaneous start + mode change pushes one full board with the new mode to JoinTeam
+    fPre.actor ! ContestChanged(contest().copy(startTime = t0.minusMinutes(10), disqualifiedDisplay = DisqualifiedDisplay.InPlace))
+    val startedInPlace = next(preTm, "board")
+    assert((startedInPlace \ "problems").as[Seq[JsValue]].map(p => (p \ "id").as[String]) == problemIds)
+    assert((startedInPlace \ "rows").as[Seq[JsValue]].map(r => (r \ "team").as[Int]) == Seq(4, 1, 2, 3))
+    val admStartedInPlace = next(preAdm, "board")
+    assert(admStartedInPlace == startedInPlace)
+    preTm.expectNoMessage(200.millis)
+    assert(fPre.loads.get == 1)
+    fPre.stop()
   }
 }

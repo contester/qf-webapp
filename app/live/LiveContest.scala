@@ -1,22 +1,24 @@
 package live
 
 import models.ProblemColumn
-import org.stingray.contester.dbmodel.{Contest, Team}
+import org.stingray.contester.dbmodel.{Contest, DisqualifiedDisplay, Team}
 
 import scala.collection.mutable
 
-/** What one event did to the board, in order. */
-case class Delta(board: Seq[BoardOut]) {
-  def nonEmpty: Boolean = board.nonEmpty
+/** What one event did to the admin and team boards, in order. */
+case class Delta(admin: Seq[BoardOut], team: Seq[BoardOut]) {
+  def board: Seq[BoardOut] = admin
+  def nonEmpty: Boolean = admin.nonEmpty || team.nonEmpty
 }
 
 object Delta {
-  val empty: Delta = Delta(Nil)
+  val empty: Delta = Delta(Nil, Nil)
 }
 
 /**
-  * The live points board of one round, kept from its submit events. There is one board, the real one: admins see it
-  * always, and nobody else gets a live board. Mutable, single-threaded: one actor owns each instance.
+  * The live points boards of one round, kept from its submit events. Maintains the admin view
+  * (`adminEffective`: always shows disqualified participants) and the contestant view (`disqualifiedDisplay`),
+  * sharing the same `LiveBoard` instance when both modes are equal. Mutable, single-threaded: one actor owns each instance.
   */
 class LiveContest(initial: Contest, val problems: Seq[ProblemColumn], teams: Seq[Team], subs: Seq[SubmitRec]) {
   private[this] var current: Contest = initial
@@ -31,9 +33,14 @@ class LiveContest(initial: Contest, val problems: Seq[ProblemColumn], teams: Seq
   // the team's work is back when it is listed again.
   subs.foreach(r => if (maxPoints.contains(r.problem)) insert(r))
 
-  private[this] var liveBoard: LiveBoard = buildBoard()
+  private[this] var adminLiveBoard: LiveBoard = buildBoard(current.disqualifiedDisplay.adminEffective)
+  private[this] var teamLiveBoard: LiveBoard =
+    if (current.disqualifiedDisplay == current.disqualifiedDisplay.adminEffective) adminLiveBoard
+    else buildBoard(current.disqualifiedDisplay)
 
-  def board: LiveBoard = liveBoard
+  def adminBoard: LiveBoard = adminLiveBoard
+  def teamBoard: LiveBoard = teamLiveBoard
+  def board: LiveBoard = adminLiveBoard
   def contest: Contest = current
   def teamList: Seq[Team] = teamById.values.toSeq.sortBy(_.id)
   def records: Seq[SubmitRec] = byId.values.toSeq.sortBy(_.id)
@@ -63,17 +70,13 @@ class LiveContest(initial: Contest, val problems: Seq[ProblemColumn], teams: Seq
   /** A team's details changed (name, school, not rated, disqualified), or a team new to the round. */
   def onTeamChanged(team: Team): Delta = {
     teamById += team.id -> team
-    val (nb, out) = liveBoard.update(team, teamCells(team.id))
-    liveBoard = nb
-    Delta(out.toSeq)
+    updateBoards(_.update(team, teamCells(team.id)))
   }
 
   /** A team left the round (its credential was deactivated or deleted). Its submits are kept. */
   def onTeamRemoved(teamId: Int): Delta = {
     teamById -= teamId
-    val (nb, out) = liveBoard.remove(teamId)
-    liveBoard = nb
-    Delta(out.toSeq)
+    updateBoards(_.remove(teamId))
   }
 
   /** The round's whole team list as now stored: each changed, new or vanished team is applied in turn. */
@@ -81,19 +84,38 @@ class LiveContest(initial: Contest, val problems: Seq[ProblemColumn], teams: Seq
     val now = teams.map(t => t.id -> t).toMap
     val removed = teamById.keys.filterNot(now.contains).toSeq.sorted.map(onTeamRemoved)
     val changed = teams.sortBy(_.id).filterNot(t => teamById.get(t.id).contains(t)).map(onTeamChanged)
-    Delta((removed ++ changed).flatMap(_.board))
+    val ds = removed ++ changed
+    Delta(ds.flatMap(_.admin), ds.flatMap(_.team))
   }
 
-  /** The round's row changed (name, times): the board does not depend on it. */
+  /** The round's row changed (name, times, disqualified display): rebuilds affected views when display mode changed. */
   def onContest(c: Contest): Delta = {
+    val prevAdmin = adminLiveBoard
+    val prevTeam = teamLiveBoard
+    val prevAdminMode = current.disqualifiedDisplay.adminEffective
+    val prevTeamMode = current.disqualifiedDisplay
     current = c
-    Delta.empty
+    val nextAdminMode = c.disqualifiedDisplay.adminEffective
+    val nextTeamMode = c.disqualifiedDisplay
+    if (nextAdminMode != prevAdminMode) {
+      adminLiveBoard = buildBoard(nextAdminMode)
+    }
+    teamLiveBoard =
+      if (nextTeamMode == nextAdminMode) adminLiveBoard
+      else if (nextTeamMode != prevTeamMode) buildBoard(nextTeamMode)
+      else prevTeam
+    def wholeIfChanged(prev: LiveBoard, next: LiveBoard): Seq[BoardOut] =
+      if (prev.rows != next.rows || prev.problems != next.problems) Seq(WholeOut(next)) else Nil
+    Delta(wholeIfChanged(prevAdmin, adminLiveBoard), wholeIfChanged(prevTeam, teamLiveBoard))
   }
 
   def rebuilt(problems: Seq[ProblemColumn], teams: Seq[Team], subs: Seq[SubmitRec]): LiveContest =
     new LiveContest(current, problems, teams, subs)
 
-  def differences(other: LiveContest): Seq[String] = LiveContest.boardDifferences(board, other.board)
+  def differences(other: LiveContest): Seq[String] =
+    LiveContest.boardDifferences(adminBoard, other.adminBoard).map("admin: " + _) ++
+      (if (adminBoard.eq(teamBoard) && other.adminBoard.eq(other.teamBoard)) Nil
+       else LiveContest.boardDifferences(teamBoard, other.teamBoard).map("team: " + _))
 
   private[this] def insert(r: SubmitRec): Unit = {
     byId(r.id) = r
@@ -120,24 +142,41 @@ class LiveContest(initial: Contest, val problems: Seq[ProblemColumn], teams: Seq
       if (c.isEmpty) None else Some(p.id -> c)
     }.toMap
 
-  private[this] def buildBoard(): LiveBoard =
-    LiveBoard.build(problems, teamById.values.toSeq, teamById.keys.map(id => id -> teamCells(id)).toMap)
+  private[this] def sameMode: Boolean =
+    current.disqualifiedDisplay == current.disqualifiedDisplay.adminEffective
+
+  private[this] def updateBoards(f: LiveBoard => (LiveBoard, Option[BoardOut])): Delta = {
+    val (nextAdmin, adminOut) = f(adminLiveBoard)
+    adminLiveBoard = nextAdmin
+    if (sameMode) {
+      teamLiveBoard = nextAdmin
+      val out = adminOut.toSeq
+      Delta(out, out)
+    } else {
+      val (nextTeam, teamOut) = f(teamLiveBoard)
+      teamLiveBoard = nextTeam
+      Delta(adminOut.toSeq, teamOut.toSeq)
+    }
+  }
+
+  private[this] def buildBoard(dqDisplay: DisqualifiedDisplay): LiveBoard =
+    LiveBoard.build(problems, teamById.values.toSeq, teamById.keys.map(id => id -> teamCells(id)).toMap, dqDisplay)
 
   // Recomputes the one touched cell and re-ranks.
   private[this] def applyCell(teamId: Int, problem: String): Delta =
     teamById.get(teamId) match {
       case None => Delta.empty // a team that is not listed: its submit is kept, it is on no board
       case Some(team) =>
-        val old = liveBoard.rowOf(teamId).map(_.cells).getOrElse(Map.empty[String, LiveCell])
+        val old = adminLiveBoard.rowOf(teamId).map(_.cells).getOrElse(Map.empty[String, LiveCell])
         val c = cellOf(teamId, problem)
-        val (nb, out) = liveBoard.update(team, if (c.isEmpty) old - problem else old + (problem -> c))
-        liveBoard = nb
-        Delta(out.toSeq)
+        val nextCells = if (c.isEmpty) old - problem else old + (problem -> c)
+        updateBoards(_.update(team, nextCells))
     }
 }
 
 object LiveContest {
   private[live] def boardDifferences(a: LiveBoard, b: LiveBoard): Seq[String] = {
+    val mode = if (a.dqDisplay != b.dqDisplay) Seq(s"dqDisplay ${a.dqDisplay} vs ${b.dqDisplay}") else Nil
     val header = if (a.problems != b.problems) Seq(s"problems ${a.problems} vs ${b.problems}") else Nil
     val rows = (0 until a.rows.size.max(b.rows.size)).flatMap { i =>
       (a.rows.lift(i), b.rows.lift(i)) match {
@@ -152,6 +191,6 @@ object LiveContest {
         case _ => None
       }
     }
-    header ++ rows
+    mode ++ header ++ rows
   }
 }

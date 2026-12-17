@@ -2,7 +2,7 @@ package models
 
 import akka.actor.ActorSystem
 import org.joda.time.DateTime
-import org.stingray.contester.dbmodel.{Contest, Disqualified, NotRated, SlickModel, Team}
+import org.stingray.contester.dbmodel.{Contest, Disqualified, DisqualifiedDisplay, NotRated, SlickModel, Team}
 import slick.basic.DatabaseConfig
 import slick.jdbc.{JdbcBackend, JdbcProfile}
 
@@ -49,18 +49,24 @@ object Board {
   /**
     * Ranked by total descending; equal totals share a place and the next place skips (1, 1, 3); equal totals are
     * ordered by team number. Not rated teams follow the ranked ones, ordered the same way, with no place and without
-    * affecting anyone's place. Disqualified teams are left out.
+    * affecting anyone's place. Disqualified teams never get a place and are hidden, appended at the bottom, or placed
+    * at their score position without shifting rated places according to `dqDisplay`.
     */
-  def rank(rows: Seq[TeamRow]): Seq[RankedRow] = {
-    val withTotals = rows.filterNot(_.team.unrated.contains(Disqualified))
-      .map(r => RankedRow(None, r.team, r.cells, total(r.cells)))
-      .sortBy(r => (-r.total, r.team.number))
-    val (unrated, rated) = withTotals.partition(_.team.unrated.contains(NotRated))
+  def rank(rows: Seq[TeamRow], dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden): Seq[RankedRow] = {
+    val withTotals = rows.map(r => RankedRow(None, r.team, r.cells, total(r.cells)))
+    val rated = withTotals.filter(_.team.unrated.isEmpty).sortBy(r => (-r.total, r.team.number))
+    val notRated = withTotals.filter(_.team.unrated.contains(NotRated)).sortBy(r => (-r.total, r.team.number))
+    val disqualified = withTotals.filter(_.team.unrated.contains(Disqualified)).sortBy(r => (-r.total, r.team.number))
     val placed = rated.zipWithIndex.foldLeft(Vector.empty[RankedRow]) { case (acc, (r, i)) =>
       val place = acc.lastOption.filter(_.total == r.total).flatMap(_.place).getOrElse(i + 1)
       acc :+ r.copy(place = Some(place))
     }
-    placed ++ unrated
+    dqDisplay match {
+      case DisqualifiedDisplay.Hidden => placed ++ notRated
+      case DisqualifiedDisplay.Bottom => placed ++ notRated ++ disqualified
+      case DisqualifiedDisplay.InPlace =>
+        (placed ++ disqualified).sortBy(r => (-r.total, if (r.team.disqualified) 1 else 0, r.team.number)) ++ notRated
+    }
   }
 }
 
@@ -72,20 +78,22 @@ case class MonitorPoints(problems: Seq[ProblemColumn], rows: Seq[RankedRow])
 
 object MonitorPoints {
   /** The board from the round's problems, participants and submits; submits of other teams are ignored. */
-  def build(problems: Seq[ProblemColumn], teams: Seq[Team], submits: Seq[Submit]): MonitorPoints = {
+  def build(problems: Seq[ProblemColumn], teams: Seq[Team], submits: Seq[Submit],
+            dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden): MonitorPoints = {
     val byTeamProblem = submits.groupBy(s => (s.submitId.teamId, s.submitId.problem.id))
     val rows = teams.map { t =>
       TeamRow(t, problems.map(p => PointsScorer.cell(byTeamProblem.getOrElse((t.participantId, p.id), Nil), p.maxPoints)))
     }
-    MonitorPoints(problems, Board.rank(rows))
+    MonitorPoints(problems, Board.rank(rows, dqDisplay))
   }
 
-  /** What a participant sees before the round starts: active non-disqualified participants, no problems or scores. */
-  def teamsOnly(board: MonitorPoints): MonitorPoints =
-    MonitorPoints(Nil, Board.rank(board.rows.map(r => TeamRow(r.team, Nil))))
+  /** What a participant sees before the round starts: active participants per `dqDisplay`, no problems or scores. */
+  def teamsOnly(board: MonitorPoints, dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden): MonitorPoints =
+    MonitorPoints(Nil, Board.rank(board.rows.map(r => TeamRow(r.team, Nil)), dqDisplay))
 
   /** Loads the board of a round from the database: three queries, problems ordered by id. */
-  def load(db: JdbcBackend#DatabaseDef, roundId: Int)(implicit ec: ExecutionContext): Future[MonitorPoints] = {
+  def load(db: JdbcBackend#DatabaseDef, roundId: Int,
+           dqDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden)(implicit ec: ExecutionContext): Future[MonitorPoints] = {
     import org.stingray.contester.dbmodel.MyPostgresProfile.api._
     val problems = db.run(SlickModel.problems.filter(_.contestID === roundId).sortBy(_.id).result)
       .map(_.map(p => ProblemColumn(p.id, p.name, p.maxPoints)))
@@ -95,7 +103,7 @@ object MonitorPoints {
       p <- problems
       t <- teams
       s <- submits
-    } yield build(p, t, s)
+    } yield build(p, t, s, dqDisplay)
   }
 }
 
@@ -121,12 +129,12 @@ object Visibility {
 }
 
 /** Where the monitor pages read rounds and boards from; functions so that the controllers can be tested without a DB. */
-case class BoardSource(round: Int => Future[Option[Contest]], board: Int => Future[MonitorPoints])
+case class BoardSource(round: Int => Future[Option[Contest]], board: (Int, DisqualifiedDisplay) => Future[MonitorPoints])
 
 object BoardSource {
   /** Rounds as currently stored (so is_finished is never stale) and boards rendered on demand. */
   def fromDb(db: JdbcBackend#DatabaseDef)(implicit ec: ExecutionContext): BoardSource =
-    BoardSource(id => Rounds.currentRound(db, id), id => MonitorPoints.load(db, id))
+    BoardSource(id => Rounds.currentRound(db, id), (id, dq) => MonitorPoints.load(db, id, dq))
 }
 
 /** The boards of the monitor pages, rendered on demand from the database. */

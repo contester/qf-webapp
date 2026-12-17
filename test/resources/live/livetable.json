@@ -2,5 +2,7 @@
 {"team":1,"number":2,"name":"<Alpha>","school":"Lyceum & Co, City","place":1,"total":"10",
  "cells":{"A":{"n":1,"f":true,"p":0,"b":"10"},"B":{"n":2,"f":false,"p":1}}},
 {"team":2,"number":5,"name":"Beta's","school":"School 2, City","place":null,"total":"4",
- "cells":{"A":{"n":2,"f":false,"p":1,"b":"4"}}}
+ "cells":{"A":{"n":2,"f":false,"p":1,"b":"4"}}},
+{"team":3,"number":6,"name":"Gamma","school":"School 3, City","place":null,"total":"10",
+ "cells":{"A":{"n":1,"f":true,"p":0,"b":"10"}},"disqualified":true}
 ]}

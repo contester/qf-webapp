@@ -2,7 +2,7 @@ package live
 
 import models.{Board, ProblemColumn, TeamRow}
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{Disqualified, NotRated, Team}
+import org.stingray.contester.dbmodel.{Disqualified, DisqualifiedDisplay, NotRated, Team}
 
 /** The live board ranks by Board.rank and reports a change of one row as a row with the places that moved. */
 class LiveBoardSpec extends AnyFunSuite {
@@ -86,5 +86,37 @@ class LiveBoardSpec extends AnyFunSuite {
     assert(b.remove(9) == ((b, None)))
     val (add, outAdd) = b.update(team(3), Map.empty)
     assert(add.rows.map(_.team.id) == Seq(1, 2, 3) && outAdd == Some(WholeOut(add)))
+  }
+
+  test("LiveBoard with Bottom and InPlace ranks as Board.rank and emits RowOut when DQ moves or updates") {
+    val ts = Seq(team(1), team(2), team(3, notRated = true), team(4).copy(unrated = Some(Disqualified)))
+    val cells = Map(
+      1 -> Map("A" -> c(10)),
+      2 -> Map("A" -> c(5)),
+      3 -> Map("A" -> c(10), "B" -> c(20, 20)),
+      4 -> Map("B" -> c(15, 20)))
+
+    val bottom = LiveBoard.build(problems, ts, cells, DisqualifiedDisplay.Bottom)
+    assert(bottom.rows.map(r => (r.team.id, r.place)) == Seq((1, Some(1)), (2, Some(2)), (3, None), (4, None)))
+
+    val inPlace = LiveBoard.build(problems, ts, cells, DisqualifiedDisplay.InPlace)
+    assert(inPlace.rows.map(r => (r.team.id, r.place)) == Seq((4, None), (1, Some(1)), (2, Some(2)), (3, None)))
+
+    // Under Bottom, a team becoming DQ moves to the bottom via RowOut, and updates to DQ cells emit RowOut.
+    val (bAfterDq, outDq) = bottom.update(team(1).copy(unrated = Some(Disqualified)), Map("A" -> c(10)))
+    assert(bAfterDq.rows.map(r => (r.team.id, r.place)) == Seq((2, Some(1)), (3, None), (4, None), (1, None)))
+    assert(outDq.exists(_.isInstanceOf[RowOut]))
+
+    val (bDqScored, outDqScore) = bAfterDq.update(team(1).copy(unrated = Some(Disqualified)), Map("A" -> c(10), "B" -> c(20, 20)))
+    assert(bDqScored.rows.map(r => (r.team.id, r.place)) == Seq((2, Some(1)), (3, None), (1, None), (4, None)))
+    assert(outDqScore.exists(_.isInstanceOf[RowOut]))
+
+    // Under InPlace, DQ team scoring above rated moves up via RowOut without shifting rated places.
+    val (iMoved, outIMoved) = inPlace.update(team(2), Map("A" -> c(10), "B" -> c(10, 20)))
+    assert(iMoved.rows.map(r => (r.team.id, r.place)) == Seq((2, Some(1)), (4, None), (1, Some(2)), (3, None)))
+    outIMoved match {
+      case Some(RowOut(ch)) => assert(ch.team == 2 && ch.position == 0 && ch.ranks == Seq(Some(1), None, Some(2)))
+      case other => fail(other.toString)
+    }
   }
 }

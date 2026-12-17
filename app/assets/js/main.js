@@ -542,9 +542,14 @@ function liveFlash(tr, oldCells, moved) {
     }
 }
 
-function liveRowHtml(problems, row, currentTeamId) {
-    var cls = (currentTeamId > 0 && row.team === currentTeamId) ? ' class="info"' : '';
-    var h = '<tr data-team="' + row.team + '"' + cls + '><th scope="row">' + liveEsc(liveRankText(row.place)) + '</th>' +
+function liveRowHtml(problems, row, currentTeamId, labels) {
+    var cls = row.disqualified ? ' class="danger"' : ((currentTeamId > 0 && row.team === currentTeamId) ? ' class="info"' : '');
+    var dq = (labels && labels.dq) || 'ДСК';
+    var dqTitle = (labels && labels.dqTitle) || '';
+    var rank = row.disqualified
+        ? '<span class="label label-danger" title="' + liveEsc(dqTitle) + '">' + liveEsc(dq) + '</span>'
+        : liveEsc(liveRankText(row.place));
+    var h = '<tr data-team="' + row.team + '"' + cls + '><th scope="row">' + rank + '</th>' +
         '<td>' + liveEsc(row.name) + '<br/><small>' + liveEsc(row.school) + '</small></td>' +
         '<td class="text-center"><strong>' + liveEsc(row.total) + '</strong></td>';
     for (var i = 0; i < problems.length; i++) {
@@ -580,7 +585,7 @@ function liveTableHtml(board, labels, currentTeamId) {
     }
     h += '</tr></thead><tbody>\n';
     for (var j = 0; j < board.rows.length; j++) {
-        h += liveRowHtml(board.problems, board.rows[j], currentTeamId) + '\n';
+        h += liveRowHtml(board.problems, board.rows[j], currentTeamId, labels) + '\n';
     }
     return h + '</tbody></table>';
 }
@@ -592,6 +597,8 @@ function liveMonitor(eventsPath, containerSelector, currentTeamId) {
         rank: box.attr('data-label-rank') || '',
         team: box.attr('data-label-team') || '',
         total: box.attr('data-label-total') || '',
+        dq: box.attr('data-label-dq') || 'ДСК',
+        dqTitle: box.attr('data-label-dq-title') || '',
         lang: box.attr('data-lang') || '',
         pointsOne: box.attr('data-points-one') || '',
         pointsFew: box.attr('data-points-few') || '',
@@ -616,7 +623,7 @@ function liveMonitor(eventsPath, containerSelector, currentTeamId) {
             var oldRank = old.children('th').first().text();
             var oldCells = liveCellsOf(old);
             old.remove();
-            var tr = $(liveRowHtml(problems, e.row, currentTeamId));
+            var tr = $(liveRowHtml(problems, e.row, currentTeamId, labels));
             var rows = tbody.children('tr');
             if (e.pos < rows.length) {
                 rows.eq(e.pos).before(tr);
@@ -626,7 +633,9 @@ function liveMonitor(eventsPath, containerSelector, currentTeamId) {
             rows = tbody.children('tr');
             if (had) liveFlash(tr, oldCells, oldIndex !== tr.index() || oldRank !== tr.children('th').first().text());
             for (var i = 0; i < e.ranks.length; i++) {
-                rows.eq(e.rankFrom + i).children('th').first().text(liveRankText(e.ranks[i]));
+                if (!rows.eq(e.rankFrom + i).hasClass('danger')) {
+                    rows.eq(e.rankFrom + i).children('th').first().text(liveRankText(e.ranks[i]));
+                }
             }
         });
     };

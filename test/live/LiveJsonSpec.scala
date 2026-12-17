@@ -2,7 +2,7 @@ package live
 
 import models.ProblemColumn
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{NotRated, Team}
+import org.stingray.contester.dbmodel.{Disqualified, DisqualifiedDisplay, NotRated, Team}
 import play.api.libs.json.{JsNull, JsObject, Json}
 
 class LiveJsonSpec extends AnyFunSuite {
@@ -36,6 +36,13 @@ class LiveJsonSpec extends AnyFunSuite {
     assert((js \ "team").as[Int] == 8 && (js \ "pos").as[Int] == 0 && (js \ "rankFrom").as[Int] == 0)
     assert((js \ "ranks").get == Json.arr(1, 2))
     assert((js \ "row" \ "total").as[String] == "11.25")
+  }
+
+  test("disqualified row includes disqualified: true while other rows omit it") {
+    val dqBoard = LiveBoard.build(problems, Seq(team(7), team(8).copy(unrated = Some(Disqualified))), Map.empty, DisqualifiedDisplay.Bottom)
+    val rows = (LiveJson.board(dqBoard) \ "rows").as[Seq[JsObject]]
+    assert((rows.head \ "disqualified").asOpt[Boolean].isEmpty)
+    assert((rows(1) \ "disqualified").asOpt[Boolean].contains(true))
   }
 
   test("event") {

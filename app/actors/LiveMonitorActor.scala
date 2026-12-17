@@ -206,9 +206,9 @@ object LiveMonitorActor {
   private val pingEvent = Event("", None, Some("ping"))
   private val roundChangedReason = "round changed"
 
-  /** What a participant sees before the round starts: active non-disqualified participants in number order, no problems or scores. */
+  /** What a participant sees before the round starts: active participants per the round's disqualifiedDisplay, no problems or scores. */
   private[actors] def teamsOnly(lc: LiveContest): LiveBoard =
-    LiveBoard.build(Nil, lc.teamList, Map.empty)
+    LiveBoard.build(Nil, lc.teamList, Map.empty, lc.contest.disqualifiedDisplay)
 }
 
 /**
@@ -385,10 +385,10 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
           observePalevo(st, c)
           edge match {
             case _: RoundClock.Started if isStarted(st.live.contest) =>
-              publishTeamBoard(c.id, st.live.board)
+              publishTeamBoard(c.id, st.live.teamBoard)
             case _: RoundClock.Ended if c.isFinished && !isStarted(st.live.contest) =>
               st.live.onContest(c)
-              publishTeamBoard(c.id, st.live.board)
+              publishTeamBoard(c.id, st.live.teamBoard)
             case _ => ()
           }
         }
@@ -434,7 +434,8 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
 
   private def boardFor(st: ContestState, viewer: Viewer): LiveBoard = viewer match {
     case TeamBoardViewer if !isStarted(st.live.contest) => teamsOnly(st.live)
-    case _ => st.live.board
+    case TeamBoardViewer => st.live.teamBoard
+    case _ => st.live.adminBoard
   }
 
   private def notFound(cid: Int) = new NoSuchElementException(s"live monitor: no contest $cid")
@@ -671,7 +672,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
           val teamUp =
             if (!isStarted(fresh.contest) && (wasDirty || teamsOnly(old) != teamsOnly(fresh))) Some(teamsOnly(fresh))
             else None
-          changed(cid, st, Delta(Seq(WholeOut(fresh.board))), teamUp)
+          changed(cid, st, Delta(Seq(WholeOut(fresh.adminBoard)), Seq(WholeOut(fresh.teamBoard))), teamUp)
         }
         true
     }
@@ -687,12 +688,17 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
       if (st.loading.isEmpty) startLoad(c.id, st, roundChangedReason) else st.reloadAgain = true
     case Some(st) =>
       val wasStarted = isStarted(st.live.contest)
+      val beforeTeamsOnly = if (!wasStarted) Some(teamsOnly(st.live)) else None
       Try(st.live.onContest(c)) match {
         case Success(d) =>
-          changed(c.id, st, d)
           val nowStarted = isStarted(c)
-          if (wasStarted != nowStarted)
-            publishTeamBoard(c.id, if (nowStarted) st.live.board else teamsOnly(st.live))
+          if (wasStarted != nowStarted) {
+            changed(c.id, st, Delta(d.admin, Nil))
+            publishTeamBoard(c.id, if (nowStarted) st.live.teamBoard else teamsOnly(st.live))
+          } else {
+            val teamUp = beforeTeamsOnly.map(_ => teamsOnly(st.live)).filterNot(beforeTeamsOnly.contains)
+            changed(c.id, st, d, teamUp)
+          }
           // A new end or is_finished may make the round over without changing the board.
           guarded(c.id, st)(observePalevo(st))
         case Failure(e) => failed(c.id, st, e)
@@ -713,7 +719,7 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
 
   /** Feeds the standings announcer the contest's board (jury events while it runs, the final standings once over). */
   private def observePalevo(st: ContestState, contest: Contest): Unit =
-    standings.observe(contest, PalevoView.of(st.live.board), clock.now()).foreach(palevoSink.send)
+    standings.observe(contest, PalevoView.of(st.live.adminBoard), clock.now()).foreach(palevoSink.send)
 
   private def observePalevo(st: ContestState): Unit = observePalevo(st, st.live.contest)
 
@@ -822,12 +828,12 @@ class LiveMonitorActor(contestRows: () => Future[Seq[Contest]],
 
   private def publish(cid: Int, st: ContestState, d: Delta, teamUpdate: Option[LiveBoard] = None): Unit =
     subscribers.get(cid).filter(_.nonEmpty).foreach { subs =>
-      lazy val events = d.board.map(plainEvent)
+      lazy val adminEvents = d.admin.map(plainEvent)
       lazy val teamEvents =
-        if (isStarted(st.live.contest)) events
+        if (isStarted(st.live.contest)) d.team.map(plainEvent)
         else teamUpdate.map(boardEvent).toSeq
       subs.toList.foreach {
-        case (q, AdminBoardViewer) => events.foreach(offer(cid, q, _))
+        case (q, AdminBoardViewer) => adminEvents.foreach(offer(cid, q, _))
         case (q, TeamBoardViewer) => teamEvents.foreach(offer(cid, q, _))
         case (_, StatusViewer) => ()
       }

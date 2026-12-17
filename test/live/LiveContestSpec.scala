@@ -3,7 +3,7 @@ package live
 import models.{MonitorPoints, ProblemColumn}
 import org.joda.time.DateTime
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{Contest, Disqualified, NotRated, Team}
+import org.stingray.contester.dbmodel.{Contest, Disqualified, DisqualifiedDisplay, NotRated, Team}
 
 import scala.util.Random
 
@@ -25,7 +25,8 @@ class LiveContestSpec extends AnyFunSuite {
   private def rec(id: Int, t: Int, p: String, at: DateTime): SubmitRec =
     SubmitRec(id, t, p, at, ((at.getMillis - start.getMillis) / 1000).toInt, live.Pending)
 
-  private def fresh(subs: Seq[SubmitRec] = Nil, ts: Seq[Team] = teams) = new LiveContest(contest, problems, ts, subs)
+  private def fresh(subs: Seq[SubmitRec] = Nil, ts: Seq[Team] = teams, c: Contest = contest) =
+    new LiveContest(c, problems, ts, subs)
 
   private def cellOn(lc: LiveContest, t: Int, p: String): LiveCell = lc.board.rowOf(t).get.cell(p)
 
@@ -126,11 +127,11 @@ class LiveContestSpec extends AnyFunSuite {
     }
   }
 
-  test("team changes: not rated moves to the tail, disqualified and removed leave, a rename stays in place") {
+  test("team changes: not rated moves to the tail, disqualified moves to admin bottom and leaves team hidden, removed leaves, rename stays in place") {
     val lc = fresh(Seq(rec(1, 1, "A", now).copy(state = pts(10)), rec(2, 2, "A", now).copy(state = pts(5))))
     assert(lc.board.rows.map(_.team.id).take(2) == Seq(1, 2))
     val nr = lc.onTeams(teams.map(t => if (t.id == 1) t.copy(unrated = Some(NotRated)) else t))
-    assert(nr.board.size == 1)
+    assert(nr.admin.size == 1 && nr.team.size == 1)
     assert(lc.board.rows.map(_.team.id) == Seq(2, 3, 4, 1, 5) && lc.board.rowOf(1).get.place.isEmpty)
     assert(lc.board.rowOf(2).get.place.contains(1))
 
@@ -141,17 +142,87 @@ class LiveContestSpec extends AnyFunSuite {
     }
 
     val dq = lc.onTeams(lc.teamList.map(t => if (t.id == 2) t.copy(unrated = Some(Disqualified)) else t))
-    assert(dq.board.collect { case WholeOut(b) => b.rowOf(2) } == Seq(None))
-    assert(lc.board.rowOf(2).isEmpty && lc.board.rowOf(3).get.place.contains(1))
+    // Contest is Hidden: adminBoard (Bottom) moves team 2 to the tail as RowOut; teamBoard drops team 2 as WholeOut.
+    assert(dq.admin.exists(_.isInstanceOf[RowOut]))
+    assert(lc.adminBoard.rows.map(_.team.id) == Seq(3, 4, 1, 5, 2))
+    assert(lc.adminBoard.rowOf(2).get.place.isEmpty && lc.adminBoard.rowOf(3).get.place.contains(1))
+    assert(dq.team.collect { case WholeOut(b) => b.rowOf(2) } == Seq(None))
+    assert(lc.teamBoard.rowOf(2).isEmpty && lc.teamBoard.rowOf(3).get.place.contains(1))
 
     val gone = lc.onTeams(lc.teamList.filterNot(_.id == 3))
-    assert(gone.board.collect { case WholeOut(b) => b.rowOf(3) } == Seq(None))
-    assert(lc.board.rowOf(3).isEmpty)
+    assert(gone.admin.collect { case WholeOut(b) => b.rowOf(3) } == Seq(None))
+    assert(gone.team.collect { case WholeOut(b) => b.rowOf(3) } == Seq(None))
+    assert(lc.board.rowOf(3).isEmpty && lc.teamBoard.rowOf(3).isEmpty)
 
-    // Back again: the kept submits bring its work back.
+    // Back again: the kept submits bring its work back on both boards.
     lc.onTeams(lc.teamList.map(t => if (t.id == 2) t.copy(unrated = None) else t))
-    assert(lc.board.rowOf(2).get.total == 5.0)
+    assert(lc.adminBoard.rowOf(2).get.total == 5.0 && lc.teamBoard.rowOf(2).get.total == 5.0)
     assert(lc.differences(new LiveContest(contest, problems, lc.teamList, lc.records)).isEmpty)
+  }
+
+  test("adminBoard vs teamBoard across modes and DQ submit updates") {
+    val dqTeam = team(6).copy(unrated = Some(Disqualified))
+    val ts = teams :+ dqTeam
+
+    val hiddenLc = fresh(ts = ts, c = contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden))
+    assert(hiddenLc.adminBoard.dqDisplay == DisqualifiedDisplay.Bottom)
+    assert(hiddenLc.teamBoard.dqDisplay == DisqualifiedDisplay.Hidden)
+    assert(!(hiddenLc.adminBoard eq hiddenLc.teamBoard))
+    val arr = hiddenLc.onArrived(rec(1, 6, "A", now))
+    assert(arr.admin.size == 1 && arr.team.isEmpty)
+    val fin = hiddenLc.onFinished(1, compiled = true, Some(10.0)).get
+    assert(fin.admin.exists(_.isInstanceOf[RowOut]) && fin.team.isEmpty)
+    assert(hiddenLc.adminBoard.rowOf(6).get.total == 10.0)
+    assert(hiddenLc.teamBoard.rowOf(6).isEmpty)
+
+    for (mode <- Seq(DisqualifiedDisplay.Bottom, DisqualifiedDisplay.InPlace)) {
+      val lc = fresh(ts = ts, c = contest.copy(disqualifiedDisplay = mode))
+      assert(lc.adminBoard eq lc.teamBoard)
+      assert(lc.adminBoard.dqDisplay == mode)
+      lc.onArrived(rec(1, 6, "A", now))
+      val d = lc.onFinished(1, compiled = true, Some(10.0)).get
+      assert(d.admin == d.team && d.admin.nonEmpty)
+      assert(lc.adminBoard eq lc.teamBoard)
+    }
+  }
+
+  test("onContest mode transitions rebuild only affected views and skip unchanged renders") {
+    val dqTeam = team(6).copy(unrated = Some(Disqualified))
+    val ts = Seq(team(1), team(2), dqTeam)
+    val subs = Seq(rec(1, 1, "A", now).copy(state = pts(5)), rec(2, 6, "A", now).copy(state = pts(10)))
+    val lc = fresh(subs, ts, contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden))
+
+    // Hidden -> Hidden (e.g. name changed): no board changes.
+    assert(lc.onContest(contest.copy(name = "Renamed", disqualifiedDisplay = DisqualifiedDisplay.Hidden)) == Delta.empty)
+
+    // Hidden -> Bottom: adminEffective stays Bottom (admin Nil), team gains DQ (WholeOut) and shares ref.
+    val toBottom = lc.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Bottom))
+    assert(toBottom.admin.isEmpty)
+    assert(toBottom.team == Seq(WholeOut(lc.teamBoard)))
+    assert(lc.teamBoard.rows.map(_.team.id) == Seq(1, 2, 6))
+    assert(lc.adminBoard eq lc.teamBoard)
+
+    // Bottom -> InPlace: both admin and team rebuild and move DQ team 6 to top without place.
+    val toInPlace = lc.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.InPlace))
+    assert(toInPlace.admin == Seq(WholeOut(lc.adminBoard)))
+    assert(toInPlace.team == Seq(WholeOut(lc.teamBoard)))
+    assert(lc.teamBoard.rows.map(r => (r.team.id, r.place)) == Seq((6, None), (1, Some(1)), (2, Some(2))))
+    assert(lc.adminBoard eq lc.teamBoard)
+
+    // InPlace -> Hidden: admin switches back to Bottom, team drops DQ.
+    val toHidden = lc.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden))
+    assert(toHidden.admin == Seq(WholeOut(lc.adminBoard)))
+    assert(toHidden.team == Seq(WholeOut(lc.teamBoard)))
+    assert(lc.adminBoard.rows.map(_.team.id) == Seq(1, 2, 6))
+    assert(lc.teamBoard.rows.map(_.team.id) == Seq(1, 2))
+    assert(!(lc.adminBoard eq lc.teamBoard))
+
+    // With no DQ teams in the round, changing disqualifiedDisplay produces empty deltas (rendered rows unchanged).
+    val noDq = fresh(Seq(rec(1, 1, "A", now).copy(state = pts(5))), Seq(team(1), team(2)),
+      contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden))
+    assert(noDq.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Bottom)) == Delta.empty)
+    assert(noDq.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.InPlace)) == Delta.empty)
+    assert(noDq.onContest(contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Hidden)) == Delta.empty)
   }
 
   // Applies a reported change to the previous snapshot; returns the reconstructed board.
@@ -165,7 +236,7 @@ class LiveContestSpec extends AnyFunSuite {
     next.rows.indices.filterNot(i => i >= c.rankFrom && i < c.rankFrom + c.ranks.size).foreach { i =>
       assert(next.rows(i).place == prev.rows(i).place, s"place at $i changed outside reported range")
     }
-    LiveBoard(prev.problems, ranked)
+    prev.copy(rows = ranked)
   }
 
   private class Stats { var down = 0; var up = 0; var ties = 0; var notRated = 0; var pending = 0 }
@@ -229,6 +300,53 @@ class LiveContestSpec extends AnyFunSuite {
       assert(stats.ties > 0, s"seed $seed: no ties")
       assert(stats.notRated > 0, s"seed $seed: not rated team never scored")
       assert(stats.pending > 0, s"seed $seed: nothing was ever in flight")
+    }
+  }
+
+  test("property: incremental events with DQ teams equal rebuild and static board across all modes") {
+    val ts = teams :+ team(6).copy(unrated = Some(Disqualified))
+    for (mode <- Seq(DisqualifiedDisplay.Hidden, DisqualifiedDisplay.Bottom, DisqualifiedDisplay.InPlace)) {
+      val rnd = new Random(100L + mode.toString.hashCode)
+      val c = contest.copy(disqualifiedDisplay = mode)
+      val lc = fresh(ts = ts, c = c)
+      var nextId = 1
+      (1 to 180).foreach { step =>
+        val prevAdmin = lc.adminBoard
+        val prevTeam = lc.teamBoard
+        val known = lc.records
+        val delta = rnd.nextInt(10) match {
+          case n if n < 4 || known.isEmpty =>
+            val t = 1 + rnd.nextInt(6)
+            val r = rec(nextId, t, problems(rnd.nextInt(problems.size)).id, now.plusSeconds(nextId))
+            nextId += 1
+            lc.onArrived(r)
+          case n if n < 8 =>
+            val inFlight = known.filter(_.state == live.Pending)
+            val pool = if (inFlight.nonEmpty && rnd.nextInt(5) > 0) inFlight else known
+            val r = pool(rnd.nextInt(pool.size))
+            val max = problems.find(_.id == r.problem).get.maxPoints
+            val p = rnd.nextInt(3) match {
+              case 0 => None
+              case 1 => Some(max)
+              case _ => Some((rnd.nextInt(4) * 5).toDouble.min(max))
+            }
+            lc.onFinished(r.id, compiled = rnd.nextInt(8) > 0, p).get
+          case _ =>
+            lc.onRejudge(known(rnd.nextInt(known.size)).id).get
+        }
+        checkOut(prevAdmin, delta.admin, lc.adminBoard, new Stats)
+        checkOut(prevTeam, delta.team, lc.teamBoard, new Stats)
+        val diffs = lc.differences(lc.rebuilt(problems, ts, lc.records))
+        assert(diffs.isEmpty, s"$mode step $step: $diffs")
+
+        val staticAdmin = MonitorPoints.build(problems, ts, lc.records.map(_.toSubmit), mode.adminEffective)
+        assert(lc.adminBoard.rows.map(r => (r.place, r.team.id, problems.map(p => r.cell(p.id).points), r.total)) ==
+          staticAdmin.rows.map(r => (r.place, r.team.id, r.cells, r.total)), s"$mode admin step $step")
+
+        val staticTeam = MonitorPoints.build(problems, ts, lc.records.map(_.toSubmit), mode)
+        assert(lc.teamBoard.rows.map(r => (r.place, r.team.id, problems.map(p => r.cell(p.id).points), r.total)) ==
+          staticTeam.rows.map(r => (r.place, r.team.id, r.cells, r.total)), s"$mode team step $step")
+      }
     }
   }
 }

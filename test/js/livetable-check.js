@@ -13,13 +13,20 @@ vm.runInContext(fs.readFileSync(path.join(root, 'app/assets/js/main.js'), 'utf8'
 
 const fixture = (name) => fs.readFileSync(path.join(root, 'test/resources/live', name), 'utf8').trim();
 const board = JSON.parse(fixture('livetable.json'));
-const labels = {rank: 'label.rank', team: 'label.team', total: 'label.total'};
+const labels = {
+  rank: 'label.rank',
+  team: 'label.team',
+  total: 'label.total',
+  dq: 'label.disqualified.short',
+  dqTitle: 'label.disqualified'
+};
 
 assert.strictEqual(ctx.liveTableHtml(board, labels), fixture('livetable.html'));
 assert.strictEqual(
   ctx.liveTableHtml(board, labels, 2),
   fixture('livetable.html').replace('<tr data-team="2">', '<tr data-team="2" class="info">')
 );
+assert.strictEqual(ctx.liveTableHtml(board, labels, 3), fixture('livetable.html'));
 
 const teamsOnly = {
   problems: [],
@@ -45,6 +52,24 @@ assert.strictEqual(ctx.liveRowHtml(problems, row), expectedRow);
 assert.strictEqual(ctx.liveRowHtml(problems, row, 99), expectedRow);
 assert.strictEqual(ctx.liveRowHtml(problems, row, 2),
   expectedRow.replace('<tr data-team="2">', '<tr data-team="2" class="info">'));
+
+const dqRow = {
+  team: 3, number: 6, name: 'Gamma', school: 'School 3, City', place: null, total: '10',
+  cells: {A: {n: 1, f: true, p: 0, b: '10'}}, disqualified: true
+};
+const expectedDqRow =
+  '<tr data-team="3" class="danger"><th scope="row"><span class="label label-danger" title="label.disqualified">label.disqualified.short</span></th>' +
+  '<td>Gamma<br/><small>School 3, City</small></td>' +
+  '<td class="text-center"><strong>10</strong></td>' +
+  '<td class="text-center points-cell full-score">10</td>' +
+  '<td class="text-center points-cell"></td></tr>';
+assert.strictEqual(ctx.liveRowHtml(problems, dqRow, 3, labels), expectedDqRow);
+assert.strictEqual(ctx.liveRowHtml(problems, dqRow, 3),
+  '<tr data-team="3" class="danger"><th scope="row"><span class="label label-danger" title="">ДСК</span></th>' +
+  '<td>Gamma<br/><small>School 3, City</small></td>' +
+  '<td class="text-center"><strong>10</strong></td>' +
+  '<td class="text-center points-cell full-score">10</td>' +
+  '<td class="text-center points-cell"></td></tr>');
 
 // Pending-only, CE-only (0), and mixed (0 + ?1) cells.
 const edgeRow = {team: 2, number: 7, name: 'N', school: 'S, C', place: 3, total: '0', cells: {

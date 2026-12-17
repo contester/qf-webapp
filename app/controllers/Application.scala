@@ -60,9 +60,9 @@ class Application (cc: ControllerComponents,
               Future.successful(Ok(html.livemonitor(contest, team, initial))
                 .withHeaders(LiveStreams.pageHeaders: _*))
             case None =>
-              monitorModel.source.board(contest.id).map { board =>
+              monitorModel.source.board(contest.id, contest.disqualifiedDisplay).map { board =>
                 metrics.recordMonitorRender("team", "db_fallback")
-                val visible = if (Visibility.isStarted(contest, now)) board else MonitorPoints.teamsOnly(board)
+                val visible = if (Visibility.isStarted(contest, now)) board else MonitorPoints.teamsOnly(board, contest.disqualifiedDisplay)
                 Ok(html.loggedinmonitor(contest, visible, team))
                   .withHeaders(LiveStreams.pageHeaders: _*)
               }

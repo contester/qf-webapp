@@ -1,6 +1,7 @@
 @(status: models.MonitorPoints, current: Int)(implicit messages: Messages)
 @* The points board: place, participant, total, one cell per problem (best earned points, "0" if attempted without
-   scoring, blank if unattempted; full-score at the maximum). Unrated participants follow ranked ones without a place. *@
+   scoring, blank if unattempted; full-score at the maximum). Unrated participants follow ranked ones without a place;
+   disqualified participants have no place and are marked with a danger badge. *@
 
 @boardstyle()
 <table class="table table-hover table-bordered table-responsive points-board">
@@ -14,8 +15,8 @@
     </thead>
     <tbody>
     @for(r <- status.rows) {
-    <tr@if(current == r.team.participantId) { class="info"}>
-        <th scope="row">@r.place.map(_.toString).getOrElse("")</th>
+    <tr@if(r.team.disqualified){ class="danger"}else{@if(current == r.team.participantId){ class="info"}}>
+        <th scope="row">@if(r.team.disqualified){<span class="label label-danger" title="@messages("label.disqualified")">@messages("label.disqualified.short")</span>}else{@r.place.map(_.toString).getOrElse("")}</th>
         <td>@r.team.name<br/><small>@r.team.schoolWithCity</small></td>
         <td class="text-center"><strong>@models.TestRows.formatPoints(r.total)</strong></td>
         @for(cell <- r.cells) {

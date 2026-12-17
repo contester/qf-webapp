@@ -132,7 +132,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
               Future.successful(Ok(html.admin.livemonitor(selected.copy(contest = contest), initial))
                 .withHeaders(LiveStreams.pageHeaders: _*))
             case (selected, None) =>
-              monitorModel.source.board(contest.id).map { board =>
+              monitorModel.source.board(contest.id, contest.disqualifiedDisplay.adminEffective).map { board =>
                 metrics.recordMonitorRender("admin", "db_fallback")
                 Ok(html.admin.monitor(selected.copy(contest = contest), board))
               }

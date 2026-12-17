@@ -131,6 +131,9 @@ trait LiveActorFixtures { this: TestKit =>
   def boardOf(c: Contest, subs: Seq[SubmitRec]): LiveBoard =
     new LiveContest(c, problems, teams, subs).board
 
+  def teamBoardOf(c: Contest, subs: Seq[SubmitRec]): LiveBoard =
+    new LiveContest(c, problems, teams, subs).teamBoard
+
   /** A cell of a `board` event's row of the team (an absent cell is {}). */
   def cellJs(board: JsValue, team: Int, p: String): JsValue =
     ((board \ "rows").as[Seq[JsValue]].find(r => (r \ "team").as[Int] == team).get \ "cells" \ p).asOpt[JsValue]

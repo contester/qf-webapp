@@ -2,7 +2,7 @@ package models
 
 import org.joda.time.DateTime
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{Disqualified, NotRated, Team}
+import org.stingray.contester.dbmodel.{Disqualified, DisqualifiedDisplay, NotRated, Team}
 
 /** The points cell of one team and problem, and the ranking of the board's rows. */
 class PointsBoardSpec extends AnyFunSuite {
@@ -90,10 +90,48 @@ class PointsBoardSpec extends AnyFunSuite {
     assert(ranked.map(r => (r.place, r.team.number)) == Seq((Some(1), 3), (Some(2), 1), (None, 2), (None, 4)))
   }
 
-  test("Disqualified rows are dropped") {
+  test("Disqualified rows are dropped under Hidden") {
     val ranked = Board.rank(Seq(row(1, Seq(cell(10))), row(2, Seq(cell(99)), Some(Disqualified))))
     assert(ranked.map(_.team.number) == Seq(1))
     assert(ranked.head.place == Some(1))
+  }
+
+  test("DisqualifiedDisplay.Bottom puts disqualified after NotRated without places and without shifting rated places") {
+    val rows = Seq(
+      row(1, Seq(cell(10))),
+      row(2, Seq(cell(20))),
+      row(3, Seq(cell(20))),
+      row(4, Seq(cell(50)), Some(NotRated)),
+      row(5, Seq(cell(99)), Some(Disqualified)),
+      row(6, Seq(cell(15)), Some(Disqualified)))
+    val ranked = Board.rank(rows, DisqualifiedDisplay.Bottom)
+    assert(ranked.map(r => (r.place, r.team.number, r.total)) == Seq(
+      (Some(1), 2, 20.0),
+      (Some(1), 3, 20.0),
+      (Some(3), 1, 10.0),
+      (None, 4, 50.0),
+      (None, 5, 99.0),
+      (None, 6, 15.0)))
+  }
+
+  test("DisqualifiedDisplay.InPlace puts disqualified at score position without a place or shifting places; rated win ties, NotRated stay last") {
+    val rows = Seq(
+      row(1, Seq(cell(10))),
+      row(2, Seq(cell(20))),
+      row(3, Seq(cell(20))),
+      row(4, Seq(cell(50)), Some(NotRated)),
+      row(5, Seq(cell(20)), Some(Disqualified)), // ties with rated teams 2 & 3 at 20 -> comes after them
+      row(6, Seq(cell(99)), Some(Disqualified)), // highest score -> top row, place None, team 2 & 3 still place 1
+      row(7, Seq(cell(15)), Some(Disqualified)))
+    val ranked = Board.rank(rows, DisqualifiedDisplay.InPlace)
+    assert(ranked.map(r => (r.place, r.team.number, r.total)) == Seq(
+      (None, 6, 99.0),
+      (Some(1), 2, 20.0),
+      (Some(1), 3, 20.0),
+      (None, 5, 20.0),
+      (None, 7, 15.0),
+      (Some(3), 1, 10.0),
+      (None, 4, 50.0)))
   }
 
   test("an empty board ranks to nothing") {
@@ -118,5 +156,33 @@ class PointsBoardSpec extends AnyFunSuite {
     assert(m.rows.map(r => (r.place, r.team.number, r.total)) == Seq((Some(1), 1, 30.0), (Some(2), 2, 5.0)))
     assert(m.rows.head.cells == Seq(PointsCell(Some(20), 1, full = true), PointsCell(Some(10), 1, full = false)))
     assert(m.rows(1).cells == Seq(PointsCell(None, 0, full = false), PointsCell(Some(5), 1, full = false)))
+  }
+
+  test("MonitorPoints.build and teamsOnly respect DisqualifiedDisplay modes") {
+    val problems = Seq(ProblemColumn("A", "Alpha", 20))
+    val nr = team(2, Some(NotRated))
+    val dq = team(3, Some(Disqualified))
+    val r1 = team(1)
+    val r4 = team(4)
+    val allTeams = Seq(r1, nr, dq, r4)
+    val subs = Seq(
+      submit(1, Some(10), team = 101, problem = "A"),
+      submit(2, Some(15), team = 103, problem = "A"),
+      submit(3, Some(20), team = 104, problem = "A"))
+
+    val hidden = MonitorPoints.build(problems, allTeams, subs, DisqualifiedDisplay.Hidden)
+    assert(hidden.rows.map(r => (r.place, r.team.number)) == Seq((Some(1), 4), (Some(2), 1), (None, 2)))
+    assert(MonitorPoints.teamsOnly(hidden, DisqualifiedDisplay.Hidden).rows.map(r => (r.place, r.team.number)) ==
+      Seq((Some(1), 1), (Some(1), 4), (None, 2)))
+
+    val bottom = MonitorPoints.build(problems, allTeams, subs, DisqualifiedDisplay.Bottom)
+    assert(bottom.rows.map(r => (r.place, r.team.number)) == Seq((Some(1), 4), (Some(2), 1), (None, 2), (None, 3)))
+    assert(MonitorPoints.teamsOnly(bottom, DisqualifiedDisplay.Bottom).rows.map(r => (r.place, r.team.number)) ==
+      Seq((Some(1), 1), (Some(1), 4), (None, 2), (None, 3)))
+
+    val inPlace = MonitorPoints.build(problems, allTeams, subs, DisqualifiedDisplay.InPlace)
+    assert(inPlace.rows.map(r => (r.place, r.team.number)) == Seq((Some(1), 4), (None, 3), (Some(2), 1), (None, 2)))
+    assert(MonitorPoints.teamsOnly(inPlace, DisqualifiedDisplay.InPlace).rows.map(r => (r.place, r.team.number)) ==
+      Seq((Some(1), 1), (Some(1), 4), (None, 3), (None, 2)))
   }
 }

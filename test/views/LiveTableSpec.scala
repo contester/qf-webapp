@@ -3,7 +3,7 @@ package views
 import live.{LiveBoard, LiveCell, LiveJson}
 import models.{LoggedInTeam, ProblemColumn}
 import org.scalatest.funsuite.AnyFunSuite
-import org.stingray.contester.dbmodel.{Contest, NotRated, Team}
+import org.stingray.contester.dbmodel.{Contest, Disqualified, DisqualifiedDisplay, NotRated, Team}
 import play.api.i18n.{DefaultMessagesApi, Lang, MessagesImpl}
 import play.api.libs.json.Json
 import play.api.libs.typedmap.TypedMap
@@ -19,11 +19,14 @@ object LiveTableFixture {
 
   val teams = Seq(
     Team(1, 2, "<Alpha>", "Lyceum & Co", "City", None),
-    Team(2, 5, "Beta's", "School 2", "City", Some(NotRated)))
+    Team(2, 5, "Beta's", "School 2", "City", Some(NotRated)),
+    Team(3, 6, "Gamma", "School 3", "City", Some(Disqualified)))
 
   val board: LiveBoard = LiveBoard.build(problems, teams, Map(
     1 -> Map("A" -> LiveCell(Some(10), 1, full = true, 0, Some(1260)), "B" -> LiveCell(None, 2, full = false, 1, None)),
-    2 -> Map("A" -> LiveCell(Some(4), 2, full = false, 1, None))))
+    2 -> Map("A" -> LiveCell(Some(4), 2, full = false, 1, None)),
+    3 -> Map("A" -> LiveCell(Some(10), 1, full = true, 0, Some(1800)))),
+    DisqualifiedDisplay.Bottom)
 
   private def resource(name: String): String = {
     val s = Source.fromResource(s"live/$name", getClass.getClassLoader)
@@ -68,18 +71,26 @@ class LiveTableSpec extends AnyFunSuite {
       org.joda.time.DateTime.now.plusHours(1), None, 1), LiveTableFixture.board).body
     assert(shell.contains(html.livetable(LiveTableFixture.board).body.trim))
     assert(shell.contains("data-label-total=\"label.total\""))
+    assert(shell.contains("data-label-dq=\"label.disqualified.short\""))
+    assert(shell.contains("data-label-dq-title=\"label.disqualified\""))
     assert(!shell.contains("contest-frozen") && !shell.contains("frozen"))
   }
 
-  test("currentTeam adds class=\"info\" only to that team's row, and teamsOnly renders without problem columns") {
+  test("currentTeam adds class=\"info\" only to that team's row, keeps class=\"danger\" on DQ, and teamsOnly renders without problem columns") {
     val rendered = html.livetable(LiveTableFixture.board, currentTeam = 2).body.trim
     assert(rendered.contains("""<tr data-team="1">"""))
     assert(rendered.contains("""<tr data-team="2" class="info">"""))
+    assert(rendered.contains("""<tr data-team="3" class="danger">"""))
 
-    val teamsOnly = LiveBoard.build(Nil, LiveTableFixture.teams, Map.empty)
+    val renderedDq = html.livetable(LiveTableFixture.board, currentTeam = 3).body.trim
+    assert(renderedDq.contains("""<tr data-team="3" class="danger">"""))
+    assert(!renderedDq.contains("""<tr data-team="3" class="info">"""))
+
+    val teamsOnly = LiveBoard.build(Nil, LiveTableFixture.teams, Map.empty, DisqualifiedDisplay.Bottom)
     val teamsRendered = html.livetable(teamsOnly, currentTeam = 1).body.trim
     assert(teamsRendered.contains("""<tr data-team="1" class="info">"""))
     assert(teamsRendered.contains("""<tr data-team="2">"""))
+    assert(teamsRendered.contains("""<tr data-team="3" class="danger">"""))
     assert(!teamsRendered.contains("points-cell"))
 
     implicit val request = RequestFactory.plain.createRequest(RemoteConnection("127.0.0.1", secure = false, None), "GET",

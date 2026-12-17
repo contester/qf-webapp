@@ -33,12 +33,40 @@ case class Message2(id: Option[Long], contest: Int, team: Int, kind: String, dat
 
 case class Extrainfo(contest: Int, num: Int, heading: String, data: String)
 
+/** How disqualified participants are displayed on a round's scoreboard (`contest_rounds.disqualified_display`). */
+sealed trait DisqualifiedDisplay {
+  /** Admins always see disqualified participants: `hidden` becomes `bottom`, others stay as configured. */
+  def adminEffective: DisqualifiedDisplay = this match {
+    case DisqualifiedDisplay.Hidden => DisqualifiedDisplay.Bottom
+    case other => other
+  }
+}
+
+object DisqualifiedDisplay {
+  case object Hidden extends DisqualifiedDisplay
+  case object Bottom extends DisqualifiedDisplay
+  case object InPlace extends DisqualifiedDisplay
+
+  def toDb(d: DisqualifiedDisplay): String = d match {
+    case Hidden => "hidden"
+    case Bottom => "bottom"
+    case InPlace => "in_place"
+  }
+
+  def fromDb(s: String): DisqualifiedDisplay = s match {
+    case "hidden" => Hidden
+    case "bottom" => Bottom
+    case "in_place" => InPlace
+    case other => throw new IllegalArgumentException(s"unknown disqualified_display value $other")
+  }
+}
+
 /**
   * A round of the current season, with both times set. `id` is contest_rounds.id, the "contest id" of qf's URLs.
   * There is no freeze: the board is live for admins and participants (teams only before the start).
   */
 case class Contest(id: Int, name: String, startTime: DateTime, endTime: DateTime, polygonId: Option[String], seasonId: Int,
-                   isFinished: Boolean = false) {
+                   isFinished: Boolean = false, disqualifiedDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden) {
   /** A round takes submits from starts_at (inclusive) to ends_at (exclusive), unless it was finished early. */
   def acceptsSubmits(now: DateTime): Boolean = !isFinished && !now.isBefore(startTime) && now.isBefore(endTime)
 
@@ -75,7 +103,7 @@ case class Contest(id: Int, name: String, startTime: DateTime, endTime: DateTime
 sealed trait Unrated
 /** Listed on the board, but without a place. */
 case object NotRated extends Unrated
-/** Hidden from the board. */
+/** Disqualified from competition: never receives a place; display depends on the round's disqualified_display setting. */
 case object Disqualified extends Unrated
 
 object Unrated {
@@ -101,7 +129,7 @@ case class Team(participantId: Int, number: Int, name: String, school: String, c
   /** Out of competition. Always true for a disqualified participant. */
   def notRated: Boolean = unrated.isDefined
   def disqualified: Boolean = unrated.contains(Disqualified)
-  /** Not on any board, and scores nothing. */
+  /** Disqualified: never receives a place and scores nothing for standings. */
   def disabled: Boolean = disqualified
 
   def schoolWithCity: String = s"$school, $city"
@@ -185,7 +213,8 @@ object SlickModel {
   val twContests = TableQuery[TwContests]
 
   case class ContestRound(id: Int, contestId: Int, seasonId: Int, name: String, startsAt: Option[DateTime],
-                          endsAt: Option[DateTime], isFinished: Boolean, testingSystemId: Option[Int])
+                          endsAt: Option[DateTime], isFinished: Boolean, testingSystemId: Option[Int],
+                          disqualifiedDisplay: DisqualifiedDisplay = DisqualifiedDisplay.Hidden)
 
   case class ContestRounds(tag: Tag) extends Table[ContestRound](tag, "contest_rounds") {
     def id = column[Int]("id", O.PrimaryKey)
@@ -196,8 +225,9 @@ object SlickModel {
     def endsAt = column[Option[DateTime]]("ends_at")
     def isFinished = column[Boolean]("is_finished")
     def testingSystemId = column[Option[Int]]("testing_system_id")
+    def disqualifiedDisplay = column[DisqualifiedDisplay]("disqualified_display")
 
-    override def * = (id, contestId, seasonId, name, startsAt, endsAt, isFinished, testingSystemId) <>
+    override def * = (id, contestId, seasonId, name, startsAt, endsAt, isFinished, testingSystemId, disqualifiedDisplay) <>
       (ContestRound.tupled, ContestRound.unapply)
   }
 
@@ -252,11 +282,11 @@ object SlickModel {
   }
 
   /** The times are never None: the query keeps only rounds that have both. */
-  type RoundRow = (Int, String, String, Option[DateTime], Option[DateTime], Option[String], Int, Boolean)
+  type RoundRow = (Int, String, String, Option[DateTime], Option[DateTime], Option[String], Int, Boolean, DisqualifiedDisplay)
 
   def toContest(r: RoundRow): Contest = r match {
-    case (id, contestName, name, start, end, polygonId, seasonId, finished) =>
-      Contest(id, roundName(contestName, name), start.get, end.get, polygonId, seasonId, finished)
+    case (id, contestName, name, start, end, polygonId, seasonId, finished, dqDisplay) =>
+      Contest(id, roundName(contestName, name), start.get, end.get, polygonId, seasonId, finished, dqDisplay)
   }
 
   /** Rounds of the current season with both times set: the only rounds qf knows. */
@@ -264,7 +294,7 @@ object SlickModel {
     r <- contestRounds if r.startsAt.isDefined && r.endsAt.isDefined
     c <- twContests if c.id === r.contestId
     s <- seasons if s.id === r.seasonId && s.isCurrent
-  } yield (r.id, c.name, r.name, r.startsAt, r.endsAt, r.testingSystemId.asColumnOf[Option[String]], r.seasonId, r.isFinished)
+  } yield (r.id, c.name, r.name, r.startsAt, r.endsAt, r.testingSystemId.asColumnOf[Option[String]], r.seasonId, r.isFinished, r.disqualifiedDisplay)
 
   val currentRounds = Compiled(currentRoundRows.sortBy(_._1))
 

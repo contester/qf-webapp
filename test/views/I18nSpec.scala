@@ -225,6 +225,8 @@ class I18nSpec extends AnyFunSuite {
       "admin/health" -> views.html.admin.health(bridgeOkSnap, Some(selected)).body,
       "admin/health-mismatch" -> views.html.admin.health(bridgeMismatchSnap, Some(selected)).body,
       "admin/participants" -> views.html.admin.participants(Seq(RoundParticipant(1, 7, "Иван", "Школа", "Город", "u1", isActive = true, None)), selected).body,
+      "admin/participants-bottom" -> views.html.admin.participants(Seq(RoundParticipant(1, 7, "Иван", "Школа", "Город", "u1", isActive = true, Some(Disqualified))), selected.copy(contest = contest.copy(disqualifiedDisplay = DisqualifiedDisplay.Bottom))).body,
+      "admin/participants-in-place" -> views.html.admin.participants(Seq(RoundParticipant(1, 7, "Иван", "Школа", "Город", "u1", isActive = true, Some(Disqualified))), selected.copy(contest = contest.copy(disqualifiedDisplay = DisqualifiedDisplay.InPlace))).body,
       "admin/languages" -> views.html.admin.languages(Some(1 -> "2026"), Seq(SeasonLanguage(1, "C++", "g++")), Nil, Some(selected)).body,
       "admin/showsubmit" -> views.html.admin.showsubmit(subDetails, selected, Map.empty, runs, Some(100L), testRows).body,
       "admin/login" -> views.html.admin.login(authForm).body
@@ -234,6 +236,9 @@ class I18nSpec extends AnyFunSuite {
     assert(pageMap("admin/health").contains("panel-success") && pageMap("admin/health").contains("Совпадает"))
     assert(pageMap("admin/health-mismatch").contains("panel-danger") && pageMap("admin/health-mismatch").contains("bridge-db-mismatch-alert"))
     assert(pageMap("admin/contester-with-bridge").contains("bridge-health-panel") && pageMap("admin/contester-with-bridge").contains("/admin/health"))
+    assert(pageMap("admin/participants").contains("скрыты от участников"))
+    assert(pageMap("admin/participants-bottom").contains("показаны в конце таблицы"))
+    assert(pageMap("admin/participants-in-place").contains("показаны на местах по баллам"))
 
     val forbidden = Seq(
       "Logout", "Browse...", "Custom tests", "Extra pages", "Open connections",
