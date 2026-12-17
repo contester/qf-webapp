@@ -1,5 +1,5 @@
 @import org.stingray.contester.dbmodel._
-@(page: AdminCustomPage, teams: Map[Int, Team], contest: SelectedContest, teamFilter: Option[Int])(implicit request: RequestHeader, messages: Messages)
+@(page: AdminCustomPage, teams: Map[Int, Team], contest: SelectedContest, teamFilter: Option[Int], filteredTeam: Option[Team] = None)(implicit request: RequestHeader, messages: Messages)
 @pager(cid: Int) = {
 <ul class="pager">
     @for(n <- page.newer) { <li class="previous"><a href="@routes.AdminApplication.customTests(cid, teamFilter, None, Some(n))">@messages("admin.pager.newer")</a></li> }
@@ -10,8 +10,12 @@
 
 @adminmain(tab = "customtests", contest = contest) {
 @defining(contest.contest.id) { cid =>
-@if(teamFilter.isDefined) {
-<p>@messages("admin.filter.singleTeam") <a href="@routes.AdminApplication.customTests(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a></p>
+@for(seq <- teamFilter) {
+@filteredTeam.map { t =>
+<p>@messages("admin.filter.singleTeam") <strong>@t.teamFullName</strong> (<a href="@routes.AdminApplication.customTests(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a>)</p>
+}.getOrElse {
+<div class="alert alert-warning" role="alert">@messages("admin.filter.teamNotFound", seq.toString) <a href="@routes.AdminApplication.customTests(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a></div>
+}
 }
 @pager(cid)
 <table id="customtests" class="table table-hover table-bordered table-responsive">
@@ -24,7 +28,7 @@
     <tr><th scope="row"><a href="@routes.AdminApplication.showCustomTest(cid, s.id)">@s.id</a></th>
         <td>@fmt(s.arrived)</td>
         <td>@s.finished.map(fmt).getOrElse("")</td>
-        <td>@defining(teams.get(s.team).map(_.teamFullName).getOrElse(messages("label.teamWithId", s.team.toString))) { name =>@if(teamFilter.isEmpty){<a href="@routes.AdminApplication.customTests(cid, Some(s.team), None, None)">@name</a>}else{@name}}</td>
+        <td>@teams.get(s.team).map { t =>@if(teamFilter.isEmpty){<a href="@routes.AdminApplication.customTests(cid, Some(t.number), None, None)">@t.teamFullName</a>}else{@t.teamFullName}}.getOrElse{@messages("label.teamWithId", s.team.toString)}</td>
         <td>@s.language</td>
         <td @if(s.resultCode == 10) { class="success" }>@if(s.running){<i>@messages("status.running")</i>}else{@messages(s"status.${s.resultCode}")}</td>
         <td>@s.timeMs</td><td>@s.memory</td><td>@s.returnCode</td>

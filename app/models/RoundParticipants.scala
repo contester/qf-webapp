@@ -1,6 +1,6 @@
 package models
 
-import org.stingray.contester.dbmodel.{Disqualified, NotRated, SlickModel, Unrated}
+import org.stingray.contester.dbmodel.{Disqualified, NotRated, SlickModel, Team, Unrated}
 import slick.jdbc.JdbcBackend
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -45,4 +45,25 @@ object RoundParticipants {
         SlickModel.participants.filter(_.id === participant).map(_.unrated).update(unrated)
       else DBIO.successful(0)
     } yield updated).transactionally)
+
+  /** Resolves a participant in `roundId`'s season by `season_seq`, including inactive or soft-deleted ones. */
+  def resolveBySeasonSeq(db: JdbcBackend#DatabaseDef, roundId: Int, seasonSeq: Int)(implicit ec: ExecutionContext): Future[Option[Team]] =
+    db.run((for {
+      r <- SlickModel.contestRounds if r.id === roundId
+      p <- SlickModel.participants if p.seasonId === r.seasonId && p.seasonSeq === seasonSeq
+      s <- SlickModel.schools if s.id === p.schoolId
+    } yield (p.id, p.seasonSeq, p.fullName, s.name, s.city, p.unrated)).take(1).result.headOption)
+      .map(_.map((Team.apply _).tupled))
+
+  /** Loads participants by primary key (`participants.id`), including inactive or soft-deleted ones. */
+  def teamsByIds(db: JdbcBackend#DatabaseDef, ids: Set[Int])(implicit ec: ExecutionContext): Future[Map[Int, Team]] =
+    if (ids.isEmpty) Future.successful(Map.empty)
+    else db.run((for {
+      p <- SlickModel.participants if p.id.inSet(ids)
+      s <- SlickModel.schools if s.id === p.schoolId
+    } yield (p.id, p.seasonSeq, p.fullName, s.name, s.city, p.unrated)).result)
+      .map(_.iterator.map { row =>
+        val t = (Team.apply _).tupled(row)
+        t.id -> t
+      }.toMap)
 }

@@ -154,6 +154,7 @@ admin.save=Save
 admin.pager.newer=← Newer
 admin.pager.older=Older →
 admin.filter.singleTeam=Single participant only:
+admin.filter.teamNotFound=Participant #{0} was not found in this season:
 admin.filter.showAllTeams=show all participants
 admin.customtests=Custom tests
 admin.customtests.sourceSize=Source, B

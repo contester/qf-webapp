@@ -26,7 +26,7 @@
             <tbody>
             @for(p <- participants) {
             <tr id="participant-@p.participantId" class="@if(!p.isActive){text-muted} @if(p.unrated.isDefined){warning}">
-                <td>@p.number</td><td>@p.name</td><td>@p.school</td><td>@p.city</td><td>@p.login</td>
+                <td>@p.number</td><td><a href="@routes.AdminApplication.submits(contest.contest.id, Some(p.number), None, None)">@p.name</a></td><td>@p.school</td><td>@p.city</td><td>@p.login</td>
                 <td>@if(p.isActive){@messages("admin.yes")}else{@messages("admin.no")}</td>
                 <td>
                     @helper.form(controllers.routes.AdminApplication.setUnrated(contest.contest.id, p.participantId), 'class -> "form-inline") {

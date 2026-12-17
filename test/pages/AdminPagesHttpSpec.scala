@@ -117,6 +117,7 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assume(fx.url.isDefined)
     val page = ok(s"/admin/${fx.round}/participants")
     assert(page.contains(fx.kidName) && page.contains(s"participant-${fx.kid}"))
+    assert(page.contains(s"""href="/admin/submits/${fx.round}?team=96""""))
     assert(page.contains("""value="not_rated"""") && page.contains("""value="disqualified""""))
   }
 
@@ -126,6 +127,8 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     for ((value, column) <- Seq("not_rated" -> Some("not_rated"), "disqualified" -> Some("disqualified"), "none" -> None)) {
       val r = post(uri, "value" -> value)
       assert(status(r) == SEE_OTHER && redirectLocation(r).contains(s"/admin/${fx.round}/participants"), value)
+      val msg = flash(r).get("success").getOrElse(fail(s"missing success flash for $value"))
+      assert(msg.contains("#96") && msg.contains(fx.kidName) && !msg.contains(s"Участник ${fx.kid}:"), msg)
       assert(unrated(fx.kid) == column, value)
     }
     assert(status(post(uri, "value" -> "bogus")) == BAD_REQUEST)
@@ -176,6 +179,7 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     val body = contentAsString(mon)
     assert(body.contains("id=\"live-monitor\"") && body.contains("/monitor/events"))
     assert(body.contains(s"""<tr data-team="${fx.kid}" class="info">""") && body.contains(fx.kidName))
+    assert(!body.contains("/admin/submits/") && !body.contains("data-team-submits-url") && !body.contains("96. "))
   }
 
   test("languages page lists the current season's languages; copying from the current season is refused") {
@@ -221,6 +225,10 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assume(fx.url.isDefined)
     val id = fx.insertCustomTest()
     assert(ok(s"/admin/customtests/${fx.round}").contains(s"/admin/customtest/${fx.round}/$id"))
+    val ctFiltered = ok(s"/admin/customtests/${fx.round}?team=96")
+    assert(ctFiltered.contains(fx.kidName) && ctFiltered.contains(s"/admin/customtest/${fx.round}/$id"))
+    val ctMissing = ok(s"/admin/customtests/${fx.round}?team=999999")
+    assert(ctMissing.contains("alert-warning") && ctMissing.contains("Участник №999999 не найден в этом сезоне:") && !ctMissing.contains(s"/admin/customtest/${fx.round}/$id"))
     ok(s"/admin/customtest/${fx.round}/$id")
     val r = post(s"/admin/customtest/${fx.round}/$id/rerun")
     assert(status(r) == SEE_OTHER)
@@ -232,6 +240,10 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
     val id = fx.insertSubmit()
     fx.finishSubmit(id, passed = 2)
     assert(ok(s"/admin/submits/${fx.round}").contains(s"result-row-$id"))
+    val filtered = ok(s"/admin/submits/${fx.round}?team=96")
+    assert(filtered.contains(s"result-row-$id") && filtered.contains(fx.kidName))
+    val notFound = ok(s"/admin/submits/${fx.round}?team=999999")
+    assert(notFound.contains("alert-warning") && notFound.contains("Участник №999999 не найден в этом сезоне:") && !notFound.contains("result-row-"))
     val shown = ok(s"/admin/showsubmit/${fx.round}/$id")
     assert(shown.contains("Задача Z") && shown.contains("(revision 1)"))
     assert(shown.contains("alert-warning"))
@@ -244,7 +256,8 @@ class AdminPagesHttpSpec extends AnyFunSuite with BeforeAndAfterAll {
   test("the round list, live monitor, contester, and bridge health page") {
     assume(fx.url.isDefined)
     assert(ok(s"/admin/${fx.round}/contests/").contains(fx.roundName))
-    ok(s"/admin/monitor/${fx.round}")
+    val adminMonitor = ok(s"/admin/monitor/${fx.round}")
+    assert(adminMonitor.contains(s"/admin/submits/${fx.round}?team=96"))
     val contesterPage = ok(s"/admin/contester/${fx.round}")
     assert(contesterPage.contains("bridge-health-panel") && !contesterPage.contains("spec-token"))
     val healthPage = ok("/admin/health")

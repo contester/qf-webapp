@@ -154,6 +154,7 @@ admin.save=Сохранить
 admin.pager.newer=← Новее
 admin.pager.older=Старее →
 admin.filter.singleTeam=Только один участник:
+admin.filter.teamNotFound=Участник №{0} не найден в этом сезоне:
 admin.filter.showAllTeams=показать всех участников
 admin.customtests=Запуски
 admin.customtests.sourceSize=Исходник, б

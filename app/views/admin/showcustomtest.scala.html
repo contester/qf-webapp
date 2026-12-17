@@ -13,7 +13,7 @@
 <div class="panel panel-default">
     <div class="panel-heading"><h3 class="panel-title">@messages("admin.customtests.title", ev.id.toString)</h3></div>
     <div class="panel-body">
-        <p><b>@messages("label.team"):</b> <a href="@routes.AdminApplication.customTests(ev.contest, Some(ev.team), None, None)">@team.map(_.teamFullName).getOrElse(messages("label.teamWithId", ev.team.toString))</a>,
+        <p><b>@messages("label.team"):</b> @team.map { t =><a href="@routes.AdminApplication.customTests(ev.contest, Some(t.number), None, None)">@t.teamFullName</a>}.getOrElse{@messages("label.teamWithId", ev.team.toString)},
             <b>@messages("admin.customtests.languageLower"):</b> @ev.languageName</p>
         <p><b>@messages("label.submittedAt"):</b> @fmt(ev.arrived), <b>@messages("admin.customtests.finishedLower"):</b> @ev.finishTime.map(fmt).getOrElse(messages("admin.customtests.notFinished"))</p>
         <p><b>@messages("label.verdict"):</b> @if(ev.finishTime.isEmpty){<i>@messages("status.running")</i>}else{@messages(s"status.${ev.resultCode}")},

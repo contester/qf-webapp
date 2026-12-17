@@ -28,6 +28,13 @@ assert.strictEqual(
 );
 assert.strictEqual(ctx.liveTableHtml(board, labels, 3), fixture('livetable.html'));
 
+const adminLabels = Object.assign({}, labels, {teamSubmitsUrl: '/admin/submits/3'});
+const expectedAdminHtml = fixture('livetable.html')
+  .replace('<td>&lt;Alpha&gt;<br/>', '<td><a href="/admin/submits/3?team=2">2. &lt;Alpha&gt;</a><br/>')
+  .replace('<td>Beta&#x27;s<br/>', '<td><a href="/admin/submits/3?team=5">5. Beta&#x27;s</a><br/>')
+  .replace('<td>Gamma<br/>', '<td><a href="/admin/submits/3?team=6">6. Gamma</a><br/>');
+assert.strictEqual(ctx.liveTableHtml(board, adminLabels), expectedAdminHtml);
+
 const teamsOnly = {
   problems: [],
   rows: [

@@ -1,5 +1,5 @@
 @import org.stingray.contester.dbmodel._
-@(clarifications: Seq[Clarification], clReqs: Seq[ClarificationRequest], contest: SelectedContest)(implicit request: RequestHeader, messages: Messages)
+@(clarifications: Seq[Clarification], clReqs: Seq[ClarificationRequest], contest: SelectedContest, teams: Map[Int, Team] = Map.empty)(implicit request: RequestHeader, messages: Messages)
 
 @adminmain(tab = "qanda", contest=contest) {
 
@@ -58,7 +58,7 @@
     <tbody>
     @for(s <- clReqs) {
     <tr><th scope="row">@if(contest.canModify) {<a href="@routes.AdminApplication.postAnswerForm(s.id)">@s.id</a>} else {@s.id}</th>
-        <td>@s.contest</td><td>@s.team</td>
+        <td>@s.contest</td><td>@teams.get(s.team).map { t =><a href="@routes.AdminApplication.submits(s.contest, Some(t.number), None, None)">@t.teamFullName</a>}.getOrElse{@messages("label.teamWithId", s.team.toString)}</td>
         <td>@s.problem</td><td>@s.request</td><td>@LocalDateFormat(s.arrived)</td><td>@s.displayAnswer</td><td>@if(s.answered){@messages("admin.yes")}else{@messages("admin.no")}</td></tr>
     }
 

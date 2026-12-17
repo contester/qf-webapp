@@ -218,8 +218,10 @@ class I18nSpec extends AnyFunSuite {
       "admin/extrainfo" -> views.html.admin.extrainfo(Seq(Extrainfo(3, 1, "Правила", "<p>ok</p>")), selected).body,
       "admin/editextrainfo" -> views.html.admin.editextrainfo(extraForm, Some(1), selected).body,
       "admin/qanda" -> views.html.admin.qanda(Seq(clr), Seq(clrReq), selected).body,
+      "admin/qanda-teams" -> views.html.admin.qanda(Seq(clr), Seq(clrReq), selected, Map(team.id -> team)).body,
       "admin/postclarification" -> views.html.admin.postclarification(Some(1L), postClrForm, Seq("" -> ruMessages("label.selectProblem")), selected).body,
-      "admin/postanswer" -> views.html.admin.postanswer(answerForm, clrReq, Nil, selected).body,
+      "admin/postanswer" -> views.html.admin.postanswer(answerForm, clrReq, selected).body,
+      "admin/postanswer-team" -> views.html.admin.postanswer(answerForm, clrReq, selected, Some(team)).body,
       "admin/contester" -> views.html.admin.contester(selected).body,
       "admin/contester-with-bridge" -> views.html.admin.contester(selected, Some(bridgeOkSnap)).body,
       "admin/health" -> views.html.admin.health(bridgeOkSnap, Some(selected)).body,
@@ -229,6 +231,9 @@ class I18nSpec extends AnyFunSuite {
       "admin/participants-in-place" -> views.html.admin.participants(Seq(RoundParticipant(1, 7, "Иван", "Школа", "Город", "u1", isActive = true, Some(Disqualified))), selected.copy(contest = contest.copy(disqualifiedDisplay = DisqualifiedDisplay.InPlace))).body,
       "admin/languages" -> views.html.admin.languages(Some(1 -> "2026"), Seq(SeasonLanguage(1, "C++", "g++")), Nil, Some(selected)).body,
       "admin/showsubmit" -> views.html.admin.showsubmit(subDetails, selected, Map.empty, runs, Some(100L), testRows).body,
+      "admin/showsubmit-team" -> views.html.admin.showsubmit(subDetails, selected, Map.empty, runs, Some(100L), testRows, team = Some(team)).body,
+      "admin/submits-filtered-found" -> views.html.admin.submits(AdminSubmitPage(Seq(adminRow), None, None), Map(team.id -> team), selected, admin, Some(team.number), live = true, newest = true, filteredTeam = Some(team), liveTeamFilter = Some(team.id)).body,
+      "admin/submits-filtered-notfound" -> views.html.admin.submits(AdminSubmitPage(Nil, None, None), Map.empty, selected, admin, Some(999), live = true, newest = true, filteredTeam = None, liveTeamFilter = Some(-1)).body,
       "admin/login" -> views.html.admin.login(authForm).body
     )
 
@@ -237,8 +242,17 @@ class I18nSpec extends AnyFunSuite {
     assert(pageMap("admin/health-mismatch").contains("panel-danger") && pageMap("admin/health-mismatch").contains("bridge-db-mismatch-alert"))
     assert(pageMap("admin/contester-with-bridge").contains("bridge-health-panel") && pageMap("admin/contester-with-bridge").contains("/admin/health"))
     assert(pageMap("admin/participants").contains("скрыты от участников"))
+    assert(pageMap("admin/participants").contains("""<a href="/admin/submits/3?team=7">Иван</a>"""))
     assert(pageMap("admin/participants-bottom").contains("показаны в конце таблицы"))
     assert(pageMap("admin/participants-in-place").contains("показаны на местах по баллам"))
+    assert(pageMap("admin/submits-filtered-found").contains("7. Иван Иванов (Школа 1, Город)"))
+    assert(pageMap("admin/submits-filtered-found").contains("listenOnStatus('/admin/submits/3/events', true, true, 1);"))
+    assert(pageMap("admin/submits-filtered-notfound").contains("Участник №999 не найден в этом сезоне:"))
+    assert(pageMap("admin/submits-filtered-notfound").contains("listenOnStatus('/admin/submits/3/events', true, true, -1);"))
+    assert(pageMap("admin/qanda-teams").contains("""<a href="/admin/submits/3?team=7">7. Иван Иванов (Школа 1, Город)</a>"""))
+    assert(pageMap("admin/showsubmit-team").contains("""<a href="/admin/submits/3?team=7">7. Иван Иванов (Школа 1, Город)</a>"""))
+    assert(pageMap("admin/postanswer-team").contains("Round 3"))
+    assert(pageMap("admin/postanswer-team").contains("""<a href="/admin/submits/3?team=7">7. Иван Иванов (Школа 1, Город)</a>"""))
 
     val forbidden = Seq(
       "Logout", "Browse...", "Custom tests", "Extra pages", "Open connections",

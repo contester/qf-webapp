@@ -29,13 +29,13 @@ if (!jqueryPath) {
 const jquery = fs.readFileSync(jqueryPath, 'utf8');
 const main = fs.readFileSync(path.join(root, 'app/assets/js/main.js'), 'utf8');
 
-// The rows are the ones the server renders: pinned by views.AdminStatusViewSpec (submit 4242, team 7777, verdict
+// The rows are the ones the server renders: pinned by views.AdminStatusViewSpec (submit 4242, team seq 8888, verdict
 // @@VERDICT@@), with the rejudge cell (rw) and without (ro).
 const pinned = (name) => fs.readFileSync(path.join(root, 'test/resources/admin', name), 'utf8').trim();
 const fixtures = {rw: pinned('statusrow-rw.html'), ro: pinned('statusrow-ro.html')};
 const defaultState = (verdict) => verdict === 'Running...' ? 'waiting' : (verdict === 'Testing in progress...' ? 'retesting' : 'finished');
 const rowHtml = (id, verdict, team, variant, state) =>
-    fixtures[variant].split('4242').join(String(id)).split('7777').join(String(team)).split('@@VERDICT@@').join(verdict)
+    fixtures[variant].split('4242').join(String(id)).split('8888').join(String(team)).split('@@VERDICT@@').join(verdict)
         .split('data-state="finished"').join('data-state="' + (state || defaultState(verdict)) + '"');
 const ev = (id, team, verdict, state) =>
     ({id, team, rw: rowHtml(id, verdict, team, 'rw', state), ro: rowHtml(id, verdict, team, 'ro', state)});
@@ -160,7 +160,7 @@ check('with a team filter other teams are ignored and the team link is plain tex
     p.bar().click();
     assert.deepStrictEqual(p.ids(), [102, 100, 99]);
     assert.strictEqual(p.$('#result-row-102 a.team-link').length, 0);
-    assert.ok(p.$('#result-row-102').text().includes('Participant 1'));
+    assert.ok(p.$('#result-row-102').text().includes('1. Alpha'));
 });
 
 check('without a filter the team link stays a link', () => {

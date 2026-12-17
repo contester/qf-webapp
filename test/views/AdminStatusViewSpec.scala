@@ -18,7 +18,7 @@ import scala.io.Source
 /**
   * The markup contract of the admin status page: what the server pushes as a row (submitrow.scala.html) and what the
   * page script (listenOnStatus in main.js) works on. test/js/status-check.js runs the script on these same pinned rows.
-  * The pinned files hold a row with placeholders: submit 4242, team 7777, verdict @@VERDICT@@. When the template
+  * The pinned files hold a row with placeholders: submit 4242, team 7777 (seq 8888), verdict @@VERDICT@@. When the template
   * changes on purpose, regenerate them: PIN_FIXTURES=1 sbt "testOnly views.AdminStatusViewSpec"
   */
 class AdminStatusViewSpec extends AnyFunSuite {
@@ -48,7 +48,9 @@ class AdminStatusViewSpec extends AnyFunSuite {
     AdminSubmitRow(s, Placeholder, SubmitStats(TimeMs(31), Memory(2048)), runs = 2)
   }
 
-  private def rendered(rejudge: Boolean) = html.admin.submitrow(row, Map.empty, rejudge, linkTeam = true).body.trim
+  private val teams = Map(7777 -> Team(7777, 8888, "Alpha", "School", "City", None))
+
+  private def rendered(rejudge: Boolean) = html.admin.submitrow(row, teams, rejudge, linkTeam = true).body.trim
 
   private val dir = Paths.get("test/resources/admin")
 
@@ -78,7 +80,7 @@ class AdminStatusViewSpec extends AnyFunSuite {
     val r = rendered(true)
     assert(r.startsWith("<tr id=\"result-row-4242\">"))
     assert(r.contains("id=\"result-4242\""))
-    assert(r.contains("<a class=\"team-link\" href=\"/admin/submits/3?team=7777\">Participant 7777</a>"))
+    assert(r.contains("<a class=\"team-link\" href=\"/admin/submits/3?team=8888\">8888. Alpha (School, City)</a>"))
     assert(r.endsWith("</tr>"))
   }
 
@@ -87,9 +89,11 @@ class AdminStatusViewSpec extends AnyFunSuite {
 
   private def admin() = Admin("a@example.org", "h")
 
-  private def page(live: Boolean, newest: Boolean = true, team: Option[Int] = None, modify: Boolean = true) =
-    html.admin.submits(AdminSubmitPage(Seq(row), None, None), Map.empty[Int, org.stingray.contester.dbmodel.Team],
-      SelectedContest(contest, Seq(3 -> "C"), modify), admin(), team, live, newest).body
+  private def page(live: Boolean, newest: Boolean = true, team: Option[Int] = None, modify: Boolean = true,
+                   teamMap: Map[Int, Team] = teams, filteredTeam: Option[Team] = None,
+                   liveTeamFilter: Option[Int] = None, older: Option[Long] = None, newer: Option[Long] = None) =
+    html.admin.submits(AdminSubmitPage(Seq(row), older, newer), teamMap,
+      SelectedContest(contest, Seq(3 -> "C"), modify), admin(), team, live, newest, filteredTeam, liveTeamFilter).body
 
   test("a live page has the bar, the table and the script with the stream, the rejudge right, the page and the team") {
     val p = page(live = true)
@@ -135,5 +139,30 @@ class AdminStatusViewSpec extends AnyFunSuite {
     val r = html.admin.submitrow(row, Map.empty, showRejudge = true, linkTeam = true)(ru).body
     assert(r.contains("Перепроверить") && !r.contains(">Rejudge<"))
     assert(r.contains("Участник 7777") && !r.contains("Participant 7777"))
+  }
+
+  test("unknown team in submitrow renders plain Participant id without a team-link") {
+    val r = html.admin.submitrow(row, Map.empty, showRejudge = true, linkTeam = true).body
+    assert(!r.contains("team-link") && !r.contains("<a class=\"team-link\""))
+    assert(r.contains("<td>Participant 7777</td>"))
+  }
+
+  test("filtered submits page with resolved team uses season_seq in pager, team.id in live filter, and omits team-link") {
+    val p = page(live = true, team = Some(8888), filteredTeam = Some(teams(7777)), older = Some(10L), newer = Some(50L))
+    assert(p.contains("listenOnStatus('/admin/submits/3/events', true, true, 7777);"), p)
+    assert(p.contains("<strong>8888. Alpha (School, City)</strong>"))
+    assert(p.contains("""href="/admin/submits/3?team=8888&amp;after=50""""))
+    assert(p.contains("""href="/admin/submits/3?team=8888&amp;before=10""""))
+    assert(p.contains("""href="/admin/submits/3">show all participants</a>"""))
+    assert(!p.contains("team-link") && p.contains("<td>8888. Alpha (School, City)</td>"))
+  }
+
+  test("filtered submits page when season_seq is not found renders warning and -1 in listenOnStatus") {
+    val p = html.admin.submits(AdminSubmitPage(Nil, None, None), Map.empty,
+      SelectedContest(contest, Seq(3 -> "C"), canModify = true), admin(),
+      teamFilter = Some(9999), live = true, newest = true, filteredTeam = None, liveTeamFilter = Some(-1)).body
+    assert(p.contains("""<div class="alert alert-warning" role="alert">Participant #9999 was not found in this season:"""))
+    assert(p.contains("""href="/admin/submits/3">show all participants</a>"""))
+    assert(p.contains("listenOnStatus('/admin/submits/3/events', true, true, -1);"), p)
   }
 }

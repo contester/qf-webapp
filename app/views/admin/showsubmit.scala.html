@@ -1,4 +1,5 @@
-@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView], outputsError: Option[String] = None, meta: Option[AdminSubmitMeta] = None)(implicit request: RequestHeader, messages: Messages)
+@import org.stingray.contester.dbmodel.Team
+@(sub: SubmitDetails, contest: SelectedContest, outputs: Map[Int, ResultAssets], runs: Seq[RunSummary], viewed: Option[Long], rows: Seq[TestRowView], outputsError: Option[String] = None, meta: Option[AdminSubmitMeta] = None, team: Option[Team] = None)(implicit request: RequestHeader, messages: Messages)
 
 @fmt(d: org.joda.time.DateTime) = @{d.withZone(org.joda.time.DateTimeZone.getDefault).toString("yyyy-MM-dd HH:mm:ss.SSS")}
 
@@ -65,6 +66,7 @@
 
 @panel(messages("admin.submit.heading")) {
     @defining(sub.fsub.submit.submitId) { subId =>
+        <p><b>@messages("label.team"):</b> @team.map { t =><a href="@routes.AdminApplication.submits(subId.contestId, Some(t.number), None, None)">@t.teamFullName</a>}.getOrElse{@messages("label.teamWithId", subId.teamId.toString)}</p>
         <p>@messages("admin.submit.problem", subId.problem.id)</p>
         <p>@messages("admin.submit.testing"): @viewed.map(_.toString).getOrElse(messages("admin.submit.noTesting"))@for(t <- viewed; r <- runs.find(_.testingId == t)) { (@r.problemURL)}
             @if(viewed != sub.fsub.submit.testingId.map(_.toLong)) { <b>— @messages("admin.submit.notCurrent")</b>, <a href="@routes.AdminApplication.showSubmit(subId.contestId, subId.id, None)">@messages("admin.submit.toCurrent")</a> }</p>

@@ -92,4 +92,14 @@ class AdminSubmitMetaViewSpec extends AnyFunSuite {
       assert(ruMap.contains(k), s"conf/messages.ru missing $k")
     }
   }
+
+  test("showsubmit renders team link by season_seq when team is present and plain fallback otherwise") {
+    val team = Team(1, 7, "Иван Иванов", "Школа 1", "Город", None)
+    val withTeam = views.html.admin.showsubmit(subDetails, selected, Map.empty, Nil, Some(100L), Nil, team = Some(team)).body
+    assert(withTeam.contains("""<a href="/admin/submits/3?team=7">7. Иван Иванов (Школа 1, Город)</a>"""))
+
+    val withoutTeam = views.html.admin.showsubmit(subDetails, selected, Map.empty, Nil, Some(100L), Nil).body
+    assert(withoutTeam.contains("Участник 1"))
+    assert(!withoutTeam.contains("""href="/admin/submits/3?team="""))
+  }
 }

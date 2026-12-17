@@ -1,4 +1,4 @@
-@(status: models.MonitorPoints, current: Int)(implicit messages: Messages)
+@(status: models.MonitorPoints, current: Int, teamSubmitsUrl: Option[String] = None)(implicit messages: Messages)
 @* The points board: place, participant, total, one cell per problem (best earned points, "0" if attempted without
    scoring, blank if unattempted; full-score at the maximum). Unrated participants follow ranked ones without a place;
    disqualified participants have no place and are marked with a danger badge. *@
@@ -17,7 +17,7 @@
     @for(r <- status.rows) {
     <tr@if(r.team.disqualified){ class="danger"}else{@if(current == r.team.participantId){ class="info"}}>
         <th scope="row">@if(r.team.disqualified){<span class="label label-danger" title="@messages("label.disqualified")">@messages("label.disqualified.short")</span>}else{@r.place.map(_.toString).getOrElse("")}</th>
-        <td>@r.team.name<br/><small>@r.team.schoolWithCity</small></td>
+        <td>@teamSubmitsUrl.map { base =><a href="@base?team=@r.team.number">@r.team.number. @r.team.name</a>}.getOrElse{@r.team.name}<br/><small>@r.team.schoolWithCity</small></td>
         <td class="text-center"><strong>@models.TestRows.formatPoints(r.total)</strong></td>
         @for(cell <- r.cells) {
         @defining(cell.best.map(models.TestRows.formatPoints).orElse(if (cell.finishedAttempts > 0) Some("0") else None)) { pts =>

@@ -549,8 +549,11 @@ function liveRowHtml(problems, row, currentTeamId, labels) {
     var rank = row.disqualified
         ? '<span class="label label-danger" title="' + liveEsc(dqTitle) + '">' + liveEsc(dq) + '</span>'
         : liveEsc(liveRankText(row.place));
+    var teamHtml = (labels && labels.teamSubmitsUrl)
+        ? '<a href="' + liveEsc(labels.teamSubmitsUrl) + '?team=' + encodeURIComponent(row.number) + '">' + liveEsc(row.number) + '. ' + liveEsc(row.name) + '</a>'
+        : liveEsc(row.name);
     var h = '<tr data-team="' + row.team + '"' + cls + '><th scope="row">' + rank + '</th>' +
-        '<td>' + liveEsc(row.name) + '<br/><small>' + liveEsc(row.school) + '</small></td>' +
+        '<td>' + teamHtml + '<br/><small>' + liveEsc(row.school) + '</small></td>' +
         '<td class="text-center"><strong>' + liveEsc(row.total) + '</strong></td>';
     for (var i = 0; i < problems.length; i++) {
         h += liveCellHtml(row.cells ? row.cells[problems[i].id] : null);
@@ -602,7 +605,8 @@ function liveMonitor(eventsPath, containerSelector, currentTeamId) {
         lang: box.attr('data-lang') || '',
         pointsOne: box.attr('data-points-one') || '',
         pointsFew: box.attr('data-points-few') || '',
-        pointsMany: box.attr('data-points-many') || ''
+        pointsMany: box.attr('data-points-many') || '',
+        teamSubmitsUrl: box.attr('data-team-submits-url') || ''
     };
     var problems = [];
 

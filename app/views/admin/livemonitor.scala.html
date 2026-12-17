@@ -1,5 +1,5 @@
 @(contest: SelectedContest, initial: live.LiveBoard)(implicit request: RequestHeader, messages: Messages)
 @* The admin live monitor: the real points board, always (admins see it while the round runs too). *@
 @adminmain(tab = "monitor", contest = contest, scripts = livescript(routes.AdminApplication.monitorEvents(contest.contest.id).url)) {
-@liveshell(contest.contest, initial)
+@liveshell(contest.contest, initial, teamSubmitsUrl = Some(routes.AdminApplication.submits(contest.contest.id, None, None, None).url))
 }

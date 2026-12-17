@@ -114,4 +114,25 @@ class LiveTableSpec extends AnyFunSuite {
     assert(!body.contains("5. "))
     assert(!body.contains(team.teamFullName))
   }
+
+  test("admin live monitor links participants by season_seq while contestant livemonitor omits links and numbers") {
+    val adminTable = html.livetable(LiveTableFixture.board, teamSubmitsUrl = Some("/admin/submits/3")).body.trim
+    assert(adminTable.contains("""<a href="/admin/submits/3?team=2">2. &lt;Alpha&gt;</a>"""))
+    assert(adminTable.contains("""<a href="/admin/submits/3?team=5">5. Beta&#x27;s</a>"""))
+    assert(adminTable.contains("""<a href="/admin/submits/3?team=6">6. Gamma</a>"""))
+
+    val contest = Contest(3, "R", org.joda.time.DateTime.now.minusHours(1),
+      org.joda.time.DateTime.now.plusHours(1), None, 1)
+    val adminShell = html.liveshell(contest, LiveTableFixture.board, teamSubmitsUrl = Some("/admin/submits/3")).body
+    assert(adminShell.contains("""data-team-submits-url="/admin/submits/3""""))
+    assert(adminShell.contains("""<a href="/admin/submits/3?team=2">2. &lt;Alpha&gt;</a>"""))
+
+    implicit val request = RequestFactory.plain.createRequest(RemoteConnection("127.0.0.1", secure = false, None), "GET",
+      RequestTarget("/monitor", "/monitor", Map.empty), "HTTP/1.1", Headers(), TypedMap.empty, AnyContentAsEmpty)
+    val loggedIn = LoggedInTeam("u2", contest, LiveTableFixture.teams(1), Nil)
+    val contestantPage = html.livemonitor(contest, loggedIn, LiveTableFixture.board).body
+    assert(!contestantPage.contains("data-team-submits-url"))
+    assert(!contestantPage.contains("/admin/submits/"))
+    assert(!contestantPage.contains("2. &lt;Alpha&gt;"))
+  }
 }

@@ -96,7 +96,8 @@ object LiveMonitorActor {
     */
   class DbStatusRows(read: Int => Future[Option[models.AdminSubmitRow]], teamClient: TeamClient, scheduler: akka.actor.Scheduler,
                      retryAfter: FiniteDuration = 500.millis, retries: Int = 4,
-                     messages: play.api.i18n.Messages = models.SubmitResult.fallbackMessages) extends StatusRows {
+                     messages: play.api.i18n.Messages = models.SubmitResult.fallbackMessages,
+                     lookupTeam: Int => Future[Option[Team]] = _ => Future.successful(None)) extends StatusRows {
     private implicit val timeout: akka.util.Timeout = akka.util.Timeout(5.seconds)
 
     override def render(id: Int, inTesting: Option[models.SubmitResult])(implicit ec: ExecutionContext): Future[Option[StatusRow]] = {
@@ -112,10 +113,16 @@ object LiveMonitorActor {
           val effective = inTesting.filterNot(res => res == models.SubmitWaiting && found.submit.finished)
           val r = effective.fold(found)(res => found.copy(result = res))
           val cid = r.submit.submitId.contestId
-          teamClient.getTeams(cid).map { teams =>
-            val body = (rejudge: Boolean) => views.html.admin.submitrow(r, teams, rejudge, linkTeam = true)(messages).body.trim
-            Some(StatusRow(cid, r.submit.submitId.id, r.submit.submitId.teamId,
-              body(true), body(false)))
+          val tid = r.submit.submitId.teamId
+          teamClient.getTeams(cid).flatMap { teams =>
+            val fullTeamsF =
+              if (teams.contains(tid)) Future.successful(teams)
+              else lookupTeam(tid).map(_.fold(teams)(t => teams + (tid -> t)))
+            fullTeamsF.map { fullTeams =>
+              val body = (rejudge: Boolean) => views.html.admin.submitrow(r, fullTeams, rejudge, linkTeam = true)(messages).body.trim
+              Some(StatusRow(cid, r.submit.submitId.id, tid,
+                body(true), body(false)))
+            }
           }
       }
     }
@@ -124,7 +131,8 @@ object LiveMonitorActor {
   object DbStatusRows {
     def fromDb(db: JdbcBackend#DatabaseDef, teamClient: TeamClient, scheduler: akka.actor.Scheduler,
                messages: play.api.i18n.Messages = models.SubmitResult.fallbackMessages)(implicit ec: ExecutionContext): DbStatusRows =
-      new DbStatusRows(id => models.AdminSubmits.row(db, id), teamClient, scheduler, messages = messages)
+      new DbStatusRows(id => models.AdminSubmits.row(db, id), teamClient, scheduler, messages = messages,
+        lookupTeam = id => models.RoundParticipants.teamsByIds(db, Set(id)).map(_.get(id)))
   }
 
   /** Wall clock for the boards and palevo; monotonic milliseconds for the reload rate limit and rejudge ages. */

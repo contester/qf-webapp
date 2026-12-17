@@ -59,12 +59,23 @@ class DbStatusRowsSpec extends TestKit(ActorSystem("DbStatusRowsSpec", ConfigFac
     assert(r.rw.startsWith("<tr id=\"result-row-42\"") && r.ro.startsWith("<tr id=\"result-row-42\""))
     assert(r.rw.contains("rejudge-42") && !r.ro.contains("rejudge-42"))
     assert(r.rw.contains("Баллы: 3 из 3") && r.ro.contains("Баллы: 3 из 3"))
-    assert(r.rw.contains("class=\"team-link\"") && r.rw.contains("Participant 5"))
+    assert(!r.rw.contains("class=\"team-link\"") && r.rw.contains("Participant 5"))
   }
 
   test("the team is named, escaped, from the team list") {
     val r = await(rows(id => Future.successful(Some(submitRow(id, finished = true))), teamClient(team(5))).render(42, None)).get
     assert(r.rw.contains("Lyceum &amp; Co") && !r.rw.contains("Lyceum & Co"), r.rw)
+    assert(r.rw.contains("class=\"team-link\"") && r.rw.contains("href=\"/admin/submits/3?team=2\""))
+    assert(r.team == 5)
+  }
+
+  test("missing team falls back to lookupTeam while preserving StatusRow.team as participant id") {
+    val r = await(new DbStatusRows(id => Future.successful(Some(submitRow(id, finished = true))), noTeams,
+      system.scheduler, retryAfter = 20.millis, retries = 3,
+      lookupTeam = id => Future.successful(Some(team(id)))).render(42, None)).get
+    assert(r.rw.contains("class=\"team-link\"") && r.rw.contains("href=\"/admin/submits/3?team=2\""))
+    assert(r.rw.contains("2. &lt;Alpha&gt; (Lyceum &amp; Co, City)"))
+    assert(r.team == 5)
   }
 
   test("a submit that is not there has no row") {

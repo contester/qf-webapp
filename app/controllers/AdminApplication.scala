@@ -9,7 +9,7 @@ import com.mohiva.play.silhouette.api.actions.SecuredRequest
 import com.mohiva.play.silhouette.api.{Authorization, Silhouette}
 import com.mohiva.play.silhouette.impl.authenticators.SessionAuthenticator
 import models._
-import org.stingray.contester.dbmodel.{Clarification, Problem}
+import org.stingray.contester.dbmodel.{Clarification, Problem, Team}
 import play.api.data.Form
 import play.api.data.Forms._
 import play.api.http.ContentTypes
@@ -62,6 +62,21 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   /** A page that needs a selected round: with no current rounds it is the plain «no current rounds» page, not a 500. */
   private def withRounds(page: => Future[Result])(implicit request: RequestHeader): Future[Result] =
     page.recover { case NoCurrentRounds => Ok(html.admin.norounds()) }
+
+  private def resolveTeamBySeq(contestId: Int, teamMap: Map[Int, Team], seq: Int)(implicit ec: ExecutionContext): Future[Option[Team]] =
+    teamMap.values.find(_.number == seq) match {
+      case some @ Some(_) => Future.successful(some)
+      case None => RoundParticipants.resolveBySeasonSeq(db, contestId, seq)
+    }
+
+  private def enrichTeams(teamMap: Map[Int, Team], ids: Set[Int])(implicit ec: ExecutionContext): Future[Map[Int, Team]] = {
+    val missing = ids -- teamMap.keySet
+    if (missing.isEmpty) Future.successful(teamMap)
+    else RoundParticipants.teamsByIds(db, missing).map(teamMap ++ _)
+  }
+
+  private def lookupTeam(contestId: Int, teamId: Int)(implicit ec: ExecutionContext): Future[Option[Team]] =
+    statusActorModel.teamClient.getTeams(contestId).flatMap(m => enrichTeams(m, Set(teamId)).map(_.get(teamId)))
 
   // How many connections each feed has, for global admins: the page, and the stream it is updated by.
   def contester(contestId: Int) = silhouette.SecuredAction(AdminPermissions.withSuperAdmin).async { implicit request => withRounds {
@@ -180,9 +195,29 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
       val account = request.identity
       getSelectedContests(contestId, account).zip(statusActorModel.teamClient.getTeams(contestId)).flatMap {
         case (contest, teamMap) =>
-          AdminSubmits.page(db, contestId, team, before, after).map { page =>
-            Ok(html.admin.submits(page, teamMap, contest, account, team,
-              live = liveMonitor.ref.isDefined, newest = before.isEmpty && page.newer.isEmpty))
+          team match {
+            case None =>
+              AdminSubmits.page(db, contestId, None, before, after).flatMap { page =>
+                enrichTeams(teamMap, page.rows.map(_.submit.submitId.teamId).toSet).map { fullTeams =>
+                  Ok(html.admin.submits(page, fullTeams, contest, account, teamFilter = None,
+                    live = liveMonitor.ref.isDefined, newest = before.isEmpty && page.newer.isEmpty,
+                    filteredTeam = None, liveTeamFilter = None))
+                }
+              }
+            case Some(seq) =>
+              resolveTeamBySeq(contestId, teamMap, seq).flatMap {
+                case Some(t) =>
+                  AdminSubmits.page(db, contestId, Some(t.id), before, after).map { page =>
+                    Ok(html.admin.submits(page, teamMap + (t.id -> t), contest, account, teamFilter = Some(seq),
+                      live = liveMonitor.ref.isDefined, newest = before.isEmpty && page.newer.isEmpty,
+                      filteredTeam = Some(t), liveTeamFilter = Some(t.id)))
+                  }
+                case None =>
+                  val empty = AdminSubmitPage(Nil, None, None)
+                  Future.successful(Ok(html.admin.submits(empty, teamMap, contest, account, teamFilter = Some(seq),
+                    live = liveMonitor.ref.isDefined, newest = before.isEmpty && empty.newer.isEmpty,
+                    filteredTeam = None, liveTeamFilter = Some(-1))))
+              }
           }
       }
     }}
@@ -191,8 +226,23 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     silhouette.SecuredAction(AdminPermissions.withSpectate(contestId)).async { implicit request => withRounds {
       getSelectedContests(contestId, request.identity).zip(statusActorModel.teamClient.getTeams(contestId)).flatMap {
         case (contest, teamMap) =>
-          AdminCustomTests.page(db, contestId, team, before, after).map { page =>
-            Ok(html.admin.customtests(page, teamMap, contest, team))
+          team match {
+            case None =>
+              AdminCustomTests.page(db, contestId, None, before, after).flatMap { page =>
+                enrichTeams(teamMap, page.rows.map(_.team).toSet).map { fullTeams =>
+                  Ok(html.admin.customtests(page, fullTeams, contest, teamFilter = None, filteredTeam = None))
+                }
+              }
+            case Some(seq) =>
+              resolveTeamBySeq(contestId, teamMap, seq).flatMap {
+                case Some(t) =>
+                  AdminCustomTests.page(db, contestId, Some(t.id), before, after).map { page =>
+                    Ok(html.admin.customtests(page, teamMap + (t.id -> t), contest, teamFilter = Some(seq), filteredTeam = Some(t)))
+                  }
+                case None =>
+                  Future.successful(Ok(html.admin.customtests(AdminCustomPage(Nil, None, None), teamMap, contest,
+                    teamFilter = Some(seq), filteredTeam = None)))
+              }
           }
       }
     }}
@@ -201,8 +251,11 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     silhouette.SecuredAction(AdminPermissions.withSpectate(contestId)).async { implicit request => withRounds {
       AdminCustomTests.get(db, contestId, id).flatMap {
         case Some(ev) =>
-          getSelectedContests(contestId, request.identity).zip(statusActorModel.teamClient.getTeams(contestId)).map {
-            case (contest, teamMap) => Ok(html.admin.showcustomtest(ev, teamMap.get(ev.team), contest, request.identity.canModify(contestId)))
+          getSelectedContests(contestId, request.identity).zip(statusActorModel.teamClient.getTeams(contestId)).flatMap {
+            case (contest, teamMap) =>
+              enrichTeams(teamMap, Set(ev.team)).map { fullTeams =>
+                Ok(html.admin.showcustomtest(ev, fullTeams.get(ev.team), contest, request.identity.canModify(contestId)))
+              }
           }
         case None => Future.successful(NotFound)
       }
@@ -306,9 +359,11 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
         }
         val rowsF = viewed.map(Submits.loadTestRows(db, _, request2Messages(request))).getOrElse(Future.successful(Nil))
         val metaF = AdminSubmits.metaById(db, submitId.toLong)
+        val teamId = submit.fsub.submit.submitId.teamId
+        val teamF = lookupTeam(contestId, teamId)
         fetchF.zip(getSelectedContests(contestId, request.identity))
-          .zip(AdminSubmits.runHistory(db, submitId, submit.fsub.submit.testingId.map(_.toLong), Some(request2Messages(request)))).zip(rowsF).zip(metaF).map {
-          case ((((fetch, contest), runs), rows), meta) =>
+          .zip(AdminSubmits.runHistory(db, submitId, submit.fsub.submit.testingId.map(_.toLong), Some(request2Messages(request)))).zip(rowsF).zip(metaF).zip(teamF).map {
+          case (((((fetch, contest), runs), rows), meta), teamOpt) =>
             val (outputs, outputsError): (Map[Int, ResultAssets], Option[String]) = fetch match {
               case FetchOk(ta) =>
                 val withCompile = ta.compile match {
@@ -322,7 +377,7 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
               case FetchFailed(reason) =>
                 (Map.empty, Some(reason))
             }
-            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows, outputsError, meta))
+            Ok(html.admin.showsubmit(submit, contest, outputs, runs, viewed, rows, outputsError, meta, team = teamOpt))
         }
       case None =>
         Future.successful(NotFound)
@@ -365,9 +420,12 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     db.run(SlickModel.getClarificationsForContest(contestId).result)
       .zip(ClarificationModel.getClarificationReqs(db, contestId))
       .zip(getSelectedContests(contestId, request.identity))
-      .map {
-      case ((clarifications, clReqs), contest) =>
-        Ok(html.admin.qanda(clarifications, clReqs, contest))
+      .zip(statusActorModel.teamClient.getTeams(contestId))
+      .flatMap {
+      case (((clarifications, clReqs), contest), teamMap) =>
+        enrichTeams(teamMap, clReqs.map(_.team).toSet).map { teams =>
+          Ok(html.admin.qanda(clarifications, clReqs, contest, teams))
+        }
     }
   }}
 
@@ -479,13 +537,6 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     mapping("answer" -> text)(ClarificationResponse.apply)(ClarificationResponse.unapply)
   }
 
-  private val answerList = Map(
-    "No comments" -> "No comments",
-    "Yes" -> "Yes",
-    "No" -> "No",
-    "Pending" -> "Pending"
-  )
-
   private[this] def getClarificationReq(id: Long)(implicit ec: ExecutionContext) =
     db.run(ClarificationModel.getClarificationReq(id).result.headOption)
 
@@ -493,9 +544,9 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
     getClarificationReq(clrId).flatMap { optClr =>
       optClr.map { clr =>
         if (!request.identity.canModify(clr.contest)) Future.successful(Forbidden) else
-        getSelectedContests(clr.contest, request.identity).map { contest =>
+        getSelectedContests(clr.contest, request.identity).zip(lookupTeam(clr.contest, clr.team)).map { case (contest, teamOpt) =>
           Ok(html.admin.postanswer(
-            clarificationResponseForm.fill(ClarificationResponse(if (clr.answered) clr.answer else "")), clr, answerList.toSeq, contest))
+            clarificationResponseForm.fill(ClarificationResponse(if (clr.answered) clr.answer else "")), clr, contest, teamOpt))
         }
       }.getOrElse(Future.successful(Redirect(routes.AdminApplication.index)))
     }
@@ -506,8 +557,8 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
       optClr.map { clr =>
         if (!request.identity.canModify(clr.contest)) Future.successful(Forbidden) else
         clarificationResponseForm.bindFromRequest.fold(
-          formWithErrors => getSelectedContests(clr.contest, request.identity).map { contest =>
-            BadRequest(html.admin.postanswer(formWithErrors, clr, answerList.toSeq, contest))
+          formWithErrors => getSelectedContests(clr.contest, request.identity).zip(lookupTeam(clr.contest, clr.team)).map { case (contest, teamOpt) =>
+            BadRequest(html.admin.postanswer(formWithErrors, clr, contest, teamOpt))
           },
           data => {
             db.run(ClarificationModel.getClarificationReqShort(clrId).update((data.answer,true))).map { _ =>
@@ -624,12 +675,20 @@ class AdminApplication (cc: ControllerComponents, silhouette: Silhouette[AdminEn
   /** Sets participants.unrated of the participant in the round: `none`, `not_rated` or `disqualified`. */
   def setUnrated(contestID: Int, participantID: Int) = silhouette.SecuredAction(AdminPermissions.withModify(contestID)).async { implicit request =>
     val value = request.body.asFormUrlEncoded.flatMap(_.get("value")).flatMap(_.headOption)
-    UnratedToggle.respond(value, RoundParticipants.setUnrated(db, contestID, participantID, _),
-      u => {
-        metrics.recordAdminUnratedChange(UnratedChoice.value(u))
-        Redirect(routes.AdminApplication.participants(contestID)).flashing("success" ->
-          request2Messages(request)("admin.participants.saved", participantID.toString, request2Messages(request)(UnratedToggle.labelKey(u))))
-      })
+    val labelF =
+      if (value.flatMap(UnratedChoice.parse).isDefined)
+        RoundParticipants.teamsByIds(db, Set(participantID)).map { m =>
+          m.get(participantID).map(t => s"#${t.number} ${t.name}").getOrElse(participantID.toString)
+        }
+      else Future.successful(participantID.toString)
+    labelF.flatMap { label =>
+      UnratedToggle.respond(value, RoundParticipants.setUnrated(db, contestID, participantID, _),
+        u => {
+          metrics.recordAdminUnratedChange(UnratedChoice.value(u))
+          Redirect(routes.AdminApplication.participants(contestID)).flashing("success" ->
+            request2Messages(request)("admin.participants.saved", label, request2Messages(request)(UnratedToggle.labelKey(u))))
+        })
+    }
   }
 
   /** Runs a custom test again as a copy with a new id (the bridge picks it up like a fresh one); shows the copy. */

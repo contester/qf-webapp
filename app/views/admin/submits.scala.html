@@ -1,5 +1,5 @@
 @import org.stingray.contester.dbmodel._
-@(page: AdminSubmitPage, teams: Map[Int, Team], contest: SelectedContest, admin: Admin, teamFilter: Option[Int], live: Boolean = false, newest: Boolean = true)(implicit request: RequestHeader, messages: Messages)
+@(page: AdminSubmitPage, teams: Map[Int, Team], contest: SelectedContest, admin: Admin, teamFilter: Option[Int], live: Boolean = false, newest: Boolean = true, filteredTeam: Option[Team] = None, liveTeamFilter: Option[Int] = None)(implicit request: RequestHeader, messages: Messages)
 @pager(page: AdminSubmitPage, cid: Int, teamFilter: Option[Int]) = {
 <ul class="pager">
     @for(n <- page.newer) { <li class="previous"><a href="@routes.AdminApplication.submits(cid, teamFilter, None, Some(n))">@messages("admin.pager.newer")</a></li> }
@@ -9,19 +9,25 @@
 
 @* The script goes in the page's scripts slot, after jQuery and main.js: in the body $ does not exist yet. *@
 @liveScript = {
+@defining(liveTeamFilter.orElse(filteredTeam.map(_.id)).orElse(teamFilter).getOrElse(0)) { liveFilter =>
 <script>
     window.statusLive = true;
     $(function() {
-        listenOnStatus('@routes.AdminApplication.statusEvents(contest.contest.id)', @admin.canModify(contest.contest.id), @newest, @teamFilter.getOrElse(0));
+        listenOnStatus('@routes.AdminApplication.statusEvents(contest.contest.id)', @admin.canModify(contest.contest.id), @newest, @liveFilter);
     });
 </script>
+}
 }
 
 @adminmain(tab = "status", contest = contest, scripts = if (live) liveScript else Html("")) {
 @defining(admin.canModify(contest.contest.id)) { showRejudge =>
 @defining(contest.contest.id) { cid =>
-@if(teamFilter.isDefined) {
-<p>@messages("admin.filter.singleTeam") <a href="@routes.AdminApplication.submits(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a></p>
+@for(seq <- teamFilter) {
+@filteredTeam.map { t =>
+<p>@messages("admin.filter.singleTeam") <strong>@t.teamFullName</strong> (<a href="@routes.AdminApplication.submits(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a>)</p>
+}.getOrElse {
+<div class="alert alert-warning" role="alert">@messages("admin.filter.teamNotFound", seq.toString) <a href="@routes.AdminApplication.submits(cid, None, None, None)">@messages("admin.filter.showAllTeams")</a></div>
+}
 }
 @if(live) {
 <div id="newSubmits" class="alert alert-info" style="display: none; cursor: pointer;"></div>

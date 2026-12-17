@@ -69,4 +69,15 @@ class MonitorTableViewSpec extends AnyFunSuite {
     assert(css.contains(".table.points-board > tbody > tr > td { vertical-align: middle; }"))
     assert(css.contains(".points-board td.points-cell { text-align: center; }"))
   }
+
+  test("admin monitor table links participants by season_seq while contestant table omits links and numbers") {
+    val contestant = html.monitortable(status, current = 11).body
+    assert(!contestant.contains("/admin/submits/"))
+    assert(!contestant.contains("7. Seven"))
+
+    val admin = html.monitortable(status, current = 0, teamSubmitsUrl = Some("/admin/submits/3")).body
+    assert(admin.contains("""<a href="/admin/submits/3?team=7">7. Seven</a>"""))
+    assert(admin.contains("""<a href="/admin/submits/3?team=8">8. Eight</a>"""))
+    assert(admin.contains("""<a href="/admin/submits/3?team=9">9. Nine</a>"""))
+  }
 }

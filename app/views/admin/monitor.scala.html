@@ -7,7 +7,7 @@
 @contestinfoshort(contest.contest)
 
 <div class="well">
-@monitortable(status, 0)
+@monitortable(status, 0, Some(routes.AdminApplication.submits(contest.contest.id, None, None, None).url))
 </div>
 
 }

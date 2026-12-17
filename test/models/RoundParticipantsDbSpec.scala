@@ -71,4 +71,41 @@ class RoundParticipantsDbSpec extends AnyFunSuite {
       assert(column(fx.kid).isEmpty)
     }
   }
+
+  test("resolveBySeasonSeq resolves active, inactive, and soft-deleted participants in the round's season") {
+    assume(fx.url.isDefined)
+    fx.withFixture {
+      val other = fx.addParticipant(1)
+      val r = fx.round
+      val t1 = await(RoundParticipants.resolveBySeasonSeq(fx.db, r, 96)).get
+      assert(t1.id == fx.kid && t1.number == 96 && t1.name == fx.kidName && t1.school.nonEmpty)
+
+      exec(sqlu"update round_credentials set is_active = false where round_id = $r and participant_id = $other")
+      val t2 = await(RoundParticipants.resolveBySeasonSeq(fx.db, r, 961)).get
+      assert(t2.id == other && t2.number == 961)
+
+      exec(sqlu"update participants set is_deleted = true where id = $other")
+      val t3 = await(RoundParticipants.resolveBySeasonSeq(fx.db, r, 961)).get
+      assert(t3.id == other && t3.number == 961)
+
+      assert(await(RoundParticipants.resolveBySeasonSeq(fx.db, r, 999999)).isEmpty)
+      assert(await(RoundParticipants.resolveBySeasonSeq(fx.db, Int.MaxValue, 96)).isEmpty)
+    }
+  }
+
+  test("teamsByIds loads participants by id including inactive and soft-deleted ones") {
+    assume(fx.url.isDefined)
+    fx.withFixture {
+      assert(await(RoundParticipants.teamsByIds(fx.db, Set.empty)) == Map.empty)
+      val other = fx.addParticipant(1)
+      val r = fx.round
+      exec(sqlu"update round_credentials set is_active = false where round_id = $r and participant_id = $other")
+      exec(sqlu"update participants set is_deleted = true where id = $other")
+
+      val found = await(RoundParticipants.teamsByIds(fx.db, Set(fx.kid, other, Int.MaxValue)))
+      assert(found.keySet == Set(fx.kid, other))
+      assert(found(fx.kid).number == 96 && found(fx.kid).name == fx.kidName)
+      assert(found(other).number == 961 && found(other).name == fx.kidName)
+    }
+  }
 }
