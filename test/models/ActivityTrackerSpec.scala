@@ -132,7 +132,48 @@ class ActivityTrackerSpec extends TestKit(ActorSystem("ActivityTrackerSpec", Con
     await(tracker.recordSubmit(team, 999L, "file", "a.cpp"))
     await(tracker.recordCustomTest(team, 888L))
     await(tracker.recordClarification(team, 777L))
+    await(tracker.recordNetProbe(team, "init", None, List("yandex"), List("google"), 120))
+    await(tracker.recordNetProbe(team.copy(sessionId = None), "post_submit", Some(12L), Nil, List("yandex"), 200))
     await(tracker.recordLogout(team))
+  }
+
+  test("recordNetProbe rate-limits unchanged duplicates and allows priority post_submit or transitions after 2s") {
+    val clk = new AtomicLong(10000L)
+    val tracker = new TestTracker(brokenDbConfig, clk)
+    val sid = UUID.randomUUID()
+    val c = Contest(1, "R", baseTime.minusHours(1), baseTime.plusHours(1), None, 1)
+    val team = LoggedInTeam("u", c, Team(1, 1, "Kid", "S", "C", None), Nil, Some(sid))
+    implicit val req: RequestHeader = makeReq("/telemetry/net", "192.0.2.20", Some(UUID.randomUUID()))
+
+    await(tracker.recordNetProbe(team, "init", None, List("yandex"), List("google"), 100))
+    assert(tracker.getCached(sid).get.lastNetReachable.contains(List("yandex")))
+    assert(tracker.getCached(sid).get.lastNetProbeMs == 10000L)
+
+    // Unchanged periodic within 30s -> throttled (lastNetProbeMs stays 10000L)
+    clk.set(25000L)
+    await(tracker.recordNetProbe(team, "periodic", None, List("yandex"), List("google"), 100))
+    assert(tracker.getCached(sid).get.lastNetProbeMs == 10000L)
+
+    // State transition within 2s -> throttled
+    clk.set(11000L)
+    await(tracker.recordNetProbe(team, "periodic", None, Nil, List("google", "yandex"), 100))
+    assert(tracker.getCached(sid).get.lastNetReachable.contains(List("yandex")))
+
+    // State transition after 2s -> allowed
+    clk.set(12500L)
+    await(tracker.recordNetProbe(team, "periodic", None, Nil, List("google", "yandex"), 100))
+    assert(tracker.getCached(sid).get.lastNetReachable.contains(Nil))
+    assert(tracker.getCached(sid).get.lastNetProbeMs == 12500L)
+
+    // Unchanged post_submit after 2s -> allowed
+    clk.set(15000L)
+    await(tracker.recordNetProbe(team, "post_submit", Some(5L), Nil, List("google", "yandex"), 100))
+    assert(tracker.getCached(sid).get.lastNetProbeMs == 15000L)
+
+    // Unchanged periodic after 30s -> allowed
+    clk.set(45000L)
+    await(tracker.recordNetProbe(team, "periodic", None, Nil, List("google", "yandex"), 100))
+    assert(tracker.getCached(sid).get.lastNetProbeMs == 45000L)
   }
 
   test("ActivityTrackerActor subscribed to EventBus handles LoggedInTeam and ignores Admin") {
@@ -477,6 +518,60 @@ class ActivityTrackerSpec extends TestKit(ActorSystem("ActivityTrackerSpec", Con
         ("login_ok", None, None, None),
         ("submit", None, None, Some(submitId1))
       ))
+    }
+  }
+
+  test("db: recordNetProbe verifies refSubmitId ownership and AdminSubmits.metaById correlates probes") {
+    assume(fx.url.isDefined)
+    fx.withFixture {
+      val clk = new AtomicLong(100000L)
+      val tracker = new TestTracker(fx.dbConfig, clk)
+      val contest = await(Rounds.currentRound(fx.db, fx.round)).get
+      val p2 = fx.addParticipant(1)
+      val sid1 = UUID.randomUUID()
+      val did1 = UUID.randomUUID()
+      val team1 = LoggedInTeam("activity_kid", contest, Team(fx.kid, 96, fx.kidName, "S", "C", None), Nil, Some(sid1))
+      implicit val req: RequestHeader = makeReq("/telemetry/net", "192.0.2.50", Some(did1))
+
+      val ownSubmit = await(Submits.insert(fx.db, team1, "Z", fx.language, "int main(){}".getBytes("UTF-8"), Some("192.0.2.50"), baseTime)).right.get
+      await(tracker.recordSubmit(team1, ownSubmit, "inline", ""))
+
+      val foreignSubmit = fx.insertSubmitBy(p2)
+      // Foreign refSubmitId must be stored as NULL rather than linking across participants
+      await(tracker.recordNetProbe(team1, "post_submit", Some(foreignSubmit), Nil, List("yandex"), 110))
+      clk.addAndGet(3000L)
+      await(tracker.recordNetProbe(team1, "post_submit", Some(ownSubmit), List("google", "yandex"), List("wikipedia"), 140))
+
+      val storedRefs = await(fx.db.run(
+        sql"""select ref_submit_id, trigger, coalesce(array_to_string(reachable_targets, ','), '')
+                from participant_net_probes
+               where round_id = ${fx.round} and participant_id = ${fx.kid}
+               order by id"""
+          .as[(Option[Long], String, String)]))
+      assert(storedRefs == Vector(
+        (None, "post_submit", ""),
+        (Some(ownSubmit), "post_submit", "google,yandex")
+      ))
+
+      val metaOwn = await(AdminSubmits.metaById(fx.db, ownSubmit)).getOrElse(fail("missing meta for ownSubmit"))
+      assert(metaOwn.netStatus.contains("reachable"))
+      assert(metaOwn.netReachableTargets == Seq("google", "yandex"))
+      assert(metaOwn.netProbeDeltaSec.isDefined)
+
+      // Exact ref_submit_id wins over a reachable probe within the time window, and submit without submit_telemetry still gets badge
+      val blockedSub = fx.insertSubmitBy(p2)
+      exec(sqlu"""insert into participant_net_probes
+                    (season_id, round_id, participant_id, trigger, ref_submit_id, reachable_targets, blocked_targets, duration_ms, created_at)
+                  select season_id, round_id, participant_id, 'post_submit', id, '{}', array['yandex'], 90, submitted_at + interval '10 seconds'
+                    from submits where id = $blockedSub""")
+      exec(sqlu"""insert into participant_net_probes
+                    (season_id, round_id, participant_id, trigger, ref_submit_id, reachable_targets, blocked_targets, duration_ms, created_at)
+                  select season_id, round_id, participant_id, 'periodic', null, array['yandex'], '{}', 90, submitted_at + interval '5 seconds'
+                    from submits where id = $blockedSub""")
+      val metaBlocked = await(AdminSubmits.metaById(fx.db, blockedSub)).getOrElse(fail("missing meta for blockedSub"))
+      assert(metaBlocked.netStatus.contains("blocked"))
+      assert(metaBlocked.netReachableTargets.isEmpty)
+      assert(metaBlocked.netProbeDeltaSec.contains(10L))
     }
   }
 }

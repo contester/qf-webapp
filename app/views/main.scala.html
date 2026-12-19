@@ -32,6 +32,19 @@
             '@routes.Application.ackMessage');
     });
 </script>
+@for(probeCfg <- utils.NetProbeConfig.fromRequest) {
+<script type="text/javascript">
+    $(function() {
+        qfStartNetProbe(@Html(play.api.libs.json.Json.stringify(
+            probeCfg.toClientJson(
+                controllers.routes.Application.netProbePost.url,
+                request.flash.get("net_probe_submit").flatMap(s => scala.util.Try(s.toLong).toOption),
+                request.path == controllers.routes.Application.submit.url
+            )
+        ).replace("</", "<\\/")));
+    });
+</script>
+}
 @scripts
 }
 

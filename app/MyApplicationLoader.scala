@@ -121,10 +121,13 @@ class MyComponents(context: ApplicationLoader.Context)
 
   lazy val envBanner: Option[String] = utils.EnvBanner.fromConfig(configuration)
 
+  lazy val netProbeConfig: Option[utils.NetProbeConfig] = utils.NetProbeConfig.fromConfig(configuration)
+
   override def httpFilters: Seq[play.api.mvc.EssentialFilter] =
     new metrics.MetricsFilter(qfMetrics)(executionContext) +:
       new utils.DeviceIdFilter()(executionContext) +:
       new utils.EnvBannerFilter(envBanner) +:
+      new utils.NetProbeConfigFilter(netProbeConfig) +:
       super.httpFilters
 
   lazy val clock = wire[Clock]

@@ -13,7 +13,10 @@ case class AdminSubmitMeta(
   deviceShort: Option[String],
   sessionShort: Option[String],
   submitMethod: Option[String],
-  uploadFilename: Option[String]
+  uploadFilename: Option[String],
+  netStatus: Option[String] = None,
+  netReachableTargets: Seq[String] = Nil,
+  netProbeDeltaSec: Option[Long] = None
 ) {
   def methodLabel(implicit messages: play.api.i18n.Messages): Option[String] =
     submitMethod.map {
@@ -134,9 +137,51 @@ object AdminSubmits {
         }.toMap)
     }
 
-  /** Origin and telemetry metadata for a single submit, if any telemetry or IP was recorded. */
+  private def netProbeForSubmit(submitId: Long)(implicit ec: ExecutionContext): DBIO[Option[(String, Seq[String], Long)]] =
+    sql"""select
+            case when cardinality(p.reachable_targets) > 0 then 'reachable' else 'blocked' end,
+            coalesce(array_to_string(p.reachable_targets, ','), ''),
+            round(extract(epoch from (p.created_at - s.submitted_at)))::bigint
+          from submits s
+          left join submit_telemetry st on st.submit_id = s.id
+          join participant_net_probes p
+            on p.round_id = s.round_id
+           and p.participant_id = s.participant_id
+           and (
+             p.ref_submit_id = s.id
+             or (p.created_at >= s.submitted_at - interval '5 minutes'
+                 and p.created_at <= s.submitted_at + interval '2 minutes')
+           )
+          where s.id = $submitId
+          order by
+            coalesce(p.ref_submit_id = s.id, false) desc,
+            (cardinality(p.reachable_targets) > 0) desc,
+            coalesce(st.session_id is not null and p.session_id = st.session_id, false) desc,
+            coalesce(st.device_id is not null and p.device_id = st.device_id, false) desc,
+            abs(extract(epoch from (p.created_at - s.submitted_at))) asc,
+            p.id desc
+          limit 1"""
+      .as[(String, String, Long)]
+      .headOption
+      .map(_.map { case (status, csv, deltaSec) =>
+        val targets = if (csv.isEmpty) Nil else csv.split(',').toSeq.filter(_.nonEmpty)
+        (status, targets, deltaSec)
+      })
+
+  /** Origin, telemetry, and correlated network-probe metadata for a single submit, if any was recorded. */
   def metaById(db: JdbcBackend#DatabaseDef, submitId: Long)(implicit ec: ExecutionContext): Future[Option[AdminSubmitMeta]] =
-    db.run(metas(Seq(submitId))).map(_.get(submitId))
+    db.run(metas(Seq(submitId)).zip(netProbeForSubmit(submitId))).map { case (metaMap, probeOpt) =>
+      val baseOpt = metaMap.get(submitId)
+      probeOpt match {
+        case None => baseOpt
+        case Some((status, targets, deltaSec)) =>
+          Some(baseOpt.getOrElse(AdminSubmitMeta(None, "", None, None, None, None)).copy(
+            netStatus = Some(status),
+            netReachableTargets = targets,
+            netProbeDeltaSec = Some(deltaSec)
+          ))
+      }
+    }
 
   /** The rows for the submits `shown` (newest first): their verdicts, stats, run counts and origin metadata. */
   private def describe(db: JdbcBackend#DatabaseDef, shown: Seq[Submit])(

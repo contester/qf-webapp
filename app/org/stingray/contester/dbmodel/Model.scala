@@ -767,4 +767,45 @@ object SlickModel {
   }
 
   val submitTelemetry = TableQuery[SubmitTelemetries]
+
+  // ---- wide-internet reachability telemetry (migration 00018) ----
+
+  case class ParticipantNetProbeRow(
+    id: Long,
+    seasonId: Int,
+    roundId: Int,
+    participantId: Int,
+    sessionId: Option[UUID],
+    deviceId: Option[UUID],
+    remoteAddr: Option[InetString],
+    trigger: String,
+    refSubmitId: Option[Long],
+    reachableTargets: List[String],
+    blockedTargets: List[String],
+    durationMs: Int,
+    createdAt: DateTime
+  )
+
+  case class ParticipantNetProbes(tag: Tag) extends Table[ParticipantNetProbeRow](tag, "participant_net_probes") {
+    def id = column[Long]("id", O.PrimaryKey, O.AutoInc)
+    def seasonId = column[Int]("season_id")
+    def roundId = column[Int]("round_id")
+    def participantId = column[Int]("participant_id")
+    def sessionId = column[Option[UUID]]("session_id")
+    def deviceId = column[Option[UUID]]("device_id")
+    def remoteAddr = column[Option[InetString]]("remote_addr")
+    def trigger = column[String]("trigger")
+    def refSubmitId = column[Option[Long]]("ref_submit_id")
+    def reachableTargets = column[List[String]]("reachable_targets")(MyPostgresProfile.api.strListTypeMapper)
+    def blockedTargets = column[List[String]]("blocked_targets")(MyPostgresProfile.api.strListTypeMapper)
+    def durationMs = column[Int]("duration_ms")
+    def createdAt = column[DateTime]("created_at")
+
+    override def * = (
+      id, seasonId, roundId, participantId, sessionId, deviceId, remoteAddr,
+      trigger, refSubmitId, reachableTargets, blockedTargets, durationMs, createdAt
+    ) <> (ParticipantNetProbeRow.tupled, ParticipantNetProbeRow.unapply)
+  }
+
+  val participantNetProbes = TableQuery[ParticipantNetProbes]
 }

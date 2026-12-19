@@ -102,4 +102,39 @@ class AdminSubmitMetaViewSpec extends AnyFunSuite {
     assert(withoutTeam.contains("Участник 1"))
     assert(!withoutTeam.contains("""href="/admin/submits/3?team="""))
   }
+
+  test("showsubmit renders Russian net probe badges for reachable and blocked states") {
+    val reachableMeta = AdminSubmitMeta(
+      remoteAddr = Some("192.0.2.10"),
+      osBrowser = "Linux / Chrome",
+      deviceShort = None,
+      sessionShort = None,
+      submitMethod = Some("inline"),
+      uploadFilename = None,
+      netStatus = Some("reachable"),
+      netReachableTargets = Seq("yandex", "google"),
+      netProbeDeltaSec = Some(12L)
+    )
+    val reachableHtml = views.html.admin.showsubmit(subDetails, selected, Map.empty, Nil, Some(100L), Nil, meta = Some(reachableMeta)).body
+    assert(reachableHtml.contains("label-danger"))
+    assert(reachableHtml.contains("Доступ в интернет (yandex, google) +12 с"))
+    assert(!reachableHtml.contains("Internet reachable"))
+
+    val blockedMeta = AdminSubmitMeta(
+      remoteAddr = None,
+      osBrowser = "",
+      deviceShort = None,
+      sessionShort = None,
+      submitMethod = None,
+      uploadFilename = None,
+      netStatus = Some("blocked"),
+      netReachableTargets = Nil,
+      netProbeDeltaSec = Some(-30L)
+    )
+    val blockedHtml = views.html.admin.showsubmit(subDetails, selected, Map.empty, Nil, Some(100L), Nil, meta = Some(blockedMeta)).body
+    assert(blockedHtml.contains("label-success"))
+    assert(blockedHtml.contains("Интернет недоступен -30 с"))
+    assert(!blockedHtml.contains("Клиент:"))
+    assert(!blockedHtml.contains("Internet blocked"))
+  }
 }

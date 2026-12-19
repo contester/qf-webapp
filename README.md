@@ -29,7 +29,7 @@ Besides the usual Play keys (`play.http.secret.key`, `play.application.loader = 
     bridge.url = "http://127.0.0.1:8082"             # bridge-teacherweb artifact API (/api/v1/testings/...)
     bridge.token = "..."                             # Bearer token matching bridge-teacherweb
 
-Optional: `notify.keepalive.*` (database notifications, below), `palevo.*` (IRC announcements, below), `banner`
+Optional: `notify.keepalive.*` (database notifications, below), `palevo.*` (IRC announcements, below), `netprobe.*` (wide-internet reachability telemetry, below), `banner`
 (a non-empty string shows a fixed top banner on every page, e.g. for test/rehearsal deployments), `-Dqf.log.dir=...`
 (overrides the default `${application.home:-.}/logs` log directory in `conf/logback.xml`), and `play.i18n.langs`
 (the UI defaults to Russian, `["ru"]` from `conf/messages.ru`, regardless of the browser's `Accept-Language`; set
@@ -81,6 +81,53 @@ The database must be migrated by `teacherweb migrate` and seeded with teacher-we
 current season and round with Polygon contest 62042, participants `team1_1..3`, admin `admin@example.org`). The specs
 create their own rounds, participants and seasons and delete them afterwards; they run one suite at a time. The seed
 round's times are relative to the time of seeding, so re-seed before a run if it is hours old.
+
+## Configuration: netprobe (wide-internet reachability telemetry)
+
+When `netprobe.targets` contains at least one valid HTTPS target, contestant pages probe those URLs directly from the
+browser and report compact reachability snapshots to `POST /telemetry/net` (stored in `participant_net_probes` and
+shown as a badge on `/admin/showsubmit/:contestId/:id`). If `netprobe` is omitted or has no valid targets, the feature
+is completely disabled.
+
+    netprobe {
+      timeoutMs = 4000       # clamped to 500..15000 ms
+      intervalSec = 240      # periodic probe interval, clamped to 30..3600 s
+      heartbeatSec = 900     # re-report unchanged state after, clamped to 60..7200 s
+      submitStaleSec = 60    # re-report on /submit if last report is older than, clamped to 10..600 s
+      targets = [
+        { id = "yandex",    kind = "img",  url = "https://yandex.ru/favicon.ico",                         minWidth = 16 }
+        { id = "google",    kind = "img",  url = "https://www.google.com/favicon.ico",                    minWidth = 16 }
+        { id = "wikipedia", kind = "img",  url = "https://ru.wikipedia.org/static/favicon/wikipedia.ico", minWidth = 16 }
+        # Optional self-hosted CORS JSON canary:
+        # { id = "canary",  kind = "cors", url = "https://canary.example.org/probe.json", expectBody = "\"ok\":true", cacheBust = false }
+      ]
+    }
+
+Target `id` must match `^[a-z0-9_-]{1,32}$` (duplicates keep the first valid entry), `kind` must be `"img"` or
+`"cors"`, and `url` must start with `https://`. `img` targets check `naturalWidth >= minWidth` (default `1`) and
+optional `expectedWidth`; `cors` targets send an uncredentialed CORS `GET` and check `resp.ok` plus optional
+`expectBody` substring.
+
+### Self-hosted static CORS JSON canary
+
+Example endpoint returning `{"ok":true}` with no cookies and open CORS read access:
+
+Nginx:
+
+    location = /probe.json {
+        default_type application/json;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "no-store" always;
+        return 200 '{"ok":true}';
+    }
+
+Ferron (serving a static `/var/www/canary/probe.json` containing `{"ok":true}`):
+
+    canary.example.org {
+        root "/var/www/canary"
+        header "Access-Control-Allow-Origin" "*"
+        header "Cache-Control" "no-store"
+    }
 
 ## Configuration: palevo (IRC announcements)
 

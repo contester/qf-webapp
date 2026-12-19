@@ -46,6 +46,7 @@ class SchemaDriftSpec extends AnyFunSuite {
     "participant_sessions" -> participantSessions.take(0).result,
     "participant_events" -> participantEvents.take(0).result,
     "submit_telemetry" -> submitTelemetry.take(0).result,
+    "participant_net_probes" -> participantNetProbes.take(0).result,
     "current rounds" -> currentRounds.result,
     "teams of current rounds" -> teamsOfCurrentRounds.result,
     "login query" -> loginQuery.take(0).result,

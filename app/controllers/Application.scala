@@ -21,6 +21,42 @@ import scala.util.Try
 
 case class SubmitData(problem: String, compiler: Int, inline: String)
 
+object Application {
+  val AllowedNetProbeTriggers: Set[String] =
+    Set("init", "periodic", "submit_page", "post_submit", "online", "visible")
+
+  case class ParsedNetProbe(
+    trigger: String,
+    submitId: Option[Long],
+    reachable: List[String],
+    blocked: List[String],
+    durationMs: Int
+  )
+
+  def parseNetProbeJson(json: play.api.libs.json.JsValue, allowedTargetIds: Set[String]): Option[ParsedNetProbe] = {
+    val triggerOpt = (json \ "trigger").asOpt[String].map(_.trim).filter(AllowedNetProbeTriggers.contains)
+    val rawReachableOpt = (json \ "reachable").asOpt[Seq[String]]
+    val rawBlockedOpt = (json \ "blocked").asOpt[Seq[String]]
+    val submitIdOpt = (json \ "submitId").toOption match {
+      case None | Some(play.api.libs.json.JsNull) => Some(None)
+      case Some(v) => v.asOpt[Long].filter(_ > 0L).map(Some(_))
+    }
+    val durationOpt = (json \ "durationMs").toOption match {
+      case None | Some(play.api.libs.json.JsNull) => Some(0)
+      case Some(v) => v.asOpt[Long].map(ms => math.max(0L, math.min(60000L, ms)).toInt)
+    }
+    (triggerOpt, rawReachableOpt, rawBlockedOpt, submitIdOpt, durationOpt) match {
+      case (Some(trigger), Some(rawReachable), Some(rawBlocked), Some(submitId), Some(durationMs)) =>
+        val reachable = rawReachable.filter(allowedTargetIds.contains).distinct.sorted.toList
+        val reachableSet = reachable.toSet
+        val blocked = rawBlocked.filter(id => allowedTargetIds.contains(id) && !reachableSet.contains(id)).distinct.sorted.toList
+        if (reachable.isEmpty && blocked.isEmpty) None
+        else Some(ParsedNetProbe(trigger, submitId, reachable, blocked, durationMs))
+      case _ => None
+    }
+  }
+}
+
 class Application (cc: ControllerComponents,
                              silhouette: Silhouette[TeamsEnv],
                              dbConfig: DatabaseConfig[JdbcProfile],
@@ -31,7 +67,8 @@ class Application (cc: ControllerComponents,
                             liveMonitor: live.LiveMonitorRef,
                             stats: live.ConnectionStats,
                             activityTracker: ActivityTracker,
-                            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop) extends AbstractController(cc) with I18nSupport with Logging {
+                            metrics: _root_.metrics.QfMetrics = _root_.metrics.QfMetrics.noop,
+                            netProbeConfig: Option[utils.NetProbeConfig] = None) extends AbstractController(cc) with I18nSupport with Logging {
 
   private val db = dbConfig.db
   import org.stingray.contester.dbmodel.MyPostgresProfile.api._
@@ -164,8 +201,31 @@ class Application (cc: ControllerComponents,
               }
             }
           }
-        ).map(outcome => SubmitFlow.respond(parsed, outcome,
-          form => sendSolutionForm(request.identity, form, problems, compilers), Redirect(routes.Application.index)))
+        ).map { outcome =>
+          val accepted = outcome match {
+            case SubmitOutcome.Accepted(id) =>
+              Redirect(routes.Application.index).flashing("net_probe_submit" -> id.toString)
+            case _ =>
+              Redirect(routes.Application.index)
+          }
+          SubmitFlow.respond(parsed, outcome,
+            form => sendSolutionForm(request.identity, form, problems, compilers), accepted)
+        }
+    }
+  }
+
+  def netProbePost = silhouette.SecuredAction(parse.json(maxLength = 4096)).async { implicit request =>
+    netProbeConfig match {
+      case None => Future.successful(NoContent)
+      case Some(cfg) =>
+        Application.parseNetProbeJson(request.body, cfg.allowedTargetIds) match {
+          case None => Future.successful(BadRequest)
+          case Some(parsed) =>
+            activityTracker.recordNetProbe(
+              request.identity, parsed.trigger, parsed.submitId, parsed.reachable, parsed.blocked, parsed.durationMs
+            )(request)
+            Future.successful(NoContent)
+        }
     }
   }
 

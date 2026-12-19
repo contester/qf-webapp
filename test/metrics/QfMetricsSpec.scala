@@ -87,6 +87,8 @@ class QfMetricsSpec extends AnyFunSuite {
     m.recordActivityEviction("ttl", 2)
     m.recordActivityWriteFailure()
     m.recordActivityAnomaly("ip_change")
+    m.recordNetProbe(reachable = true)
+    m.recordNetProbe(reachable = false)
     m.recordLogin("team", "ok")
     m.recordLogout("team")
     m.recordSubmit("accepted", "file", 512)
@@ -138,6 +140,8 @@ class QfMetricsSpec extends AnyFunSuite {
       "qf_webapp_activity_cache_evictions_total{reason=\"ttl\"} 2.0",
       "qf_webapp_activity_writes_failed_total 1.0",
       "qf_webapp_activity_anomalies_total{kind=\"ip_change\"} 1.0",
+      "qf_webapp_net_probes_total{outcome=\"reachable\"} 1.0",
+      "qf_webapp_net_probes_total{outcome=\"blocked\"} 1.0",
       "qf_webapp_auth_logins_total{outcome=\"ok\",role=\"team\"} 1.0",
       "qf_webapp_auth_logouts_total{role=\"team\"} 1.0",
       "qf_webapp_submits_total{method=\"file\",outcome=\"accepted\"} 1.0",

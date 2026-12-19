@@ -646,3 +646,277 @@ function liveMonitor(eventsPath, containerSelector, currentTeamId) {
 
     return listenV2(eventsPath, setup, setConnectedBadge);
 }
+
+// Wide-internet reachability telemetry (ES5 only; browser globals guarded so Node checks run cleanly).
+function qfAppendCacheBust(url) {
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    return url + sep + '_=' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+}
+
+function qfProbeImage(target, timeoutMs, done) {
+    if (typeof Image === 'undefined') {
+        done(false);
+        return;
+    }
+    var finished = false;
+    var timer = null;
+    var img = new Image();
+    var finish = function(ok) {
+        if (finished) return;
+        finished = true;
+        if (timer !== null && typeof clearTimeout !== 'undefined') {
+            clearTimeout(timer);
+            timer = null;
+        }
+        img.onload = null;
+        img.onerror = null;
+        if (!ok) {
+            try { img.src = ''; } catch (e) {}
+        }
+        done(!!ok);
+    };
+    img.referrerPolicy = 'no-referrer';
+    img.onload = function() {
+        var w = img.naturalWidth || 0;
+        var minW = (target && target.minWidth) || 1;
+        var ok = w >= minW;
+        if (ok && target && target.expectedWidth !== undefined && target.expectedWidth !== null) {
+            ok = (w === target.expectedWidth);
+        }
+        finish(ok);
+    };
+    img.onerror = function() {
+        finish(false);
+    };
+    if (typeof setTimeout !== 'undefined') {
+        timer = setTimeout(function() {
+            finish(false);
+        }, timeoutMs);
+    }
+    var url = target.url;
+    if (target.cacheBust !== false) {
+        url = qfAppendCacheBust(url);
+    }
+    try {
+        img.src = url;
+    } catch (e) {
+        finish(false);
+    }
+}
+
+function qfProbeCors(target, timeoutMs, done) {
+    if (typeof fetch === 'undefined') {
+        done(false);
+        return;
+    }
+    var finished = false;
+    var timer = null;
+    var controller = null;
+    if (typeof AbortController !== 'undefined') {
+        try { controller = new AbortController(); } catch (e) { controller = null; }
+    }
+    var finish = function(ok) {
+        if (finished) return;
+        finished = true;
+        if (timer !== null && typeof clearTimeout !== 'undefined') {
+            clearTimeout(timer);
+            timer = null;
+        }
+        done(!!ok);
+    };
+    if (typeof setTimeout !== 'undefined') {
+        timer = setTimeout(function() {
+            if (controller) {
+                try { controller.abort(); } catch (e) {}
+            }
+            finish(false);
+        }, timeoutMs);
+    }
+    var url = target.url;
+    if (target.cacheBust !== false) {
+        url = qfAppendCacheBust(url);
+    }
+    var opts = {
+        method: 'GET',
+        mode: 'cors',
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+    };
+    if (controller) {
+        opts.signal = controller.signal;
+    }
+    try {
+        fetch(url, opts).then(function(resp) {
+            if (!resp || !resp.ok) {
+                finish(false);
+                return;
+            }
+            if (target.expectBody) {
+                resp.text().then(function(txt) {
+                    finish(typeof txt === 'string' && txt.indexOf(target.expectBody) >= 0);
+                }, function() {
+                    finish(false);
+                });
+            } else {
+                finish(true);
+            }
+        }, function() {
+            finish(false);
+        });
+    } catch (e) {
+        finish(false);
+    }
+}
+
+function qfShouldReportNetProbe(trigger, prevState, reachableSorted, nowMs, cfg) {
+    if (trigger === 'post_submit') return true;
+    if (!prevState || typeof prevState.reportedAt !== 'number') return true;
+    var prevArr = prevState.reachable || [];
+    var same = prevArr.length === reachableSorted.length;
+    if (same) {
+        for (var i = 0; i < prevArr.length; i++) {
+            if (prevArr[i] !== reachableSorted[i]) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (!same) return true;
+    var staleMs = ((cfg && cfg.submitStaleSec) || 60) * 1000;
+    if (trigger === 'submit_page' && (nowMs - prevState.reportedAt >= staleMs)) return true;
+    var heartbeatMs = ((cfg && cfg.heartbeatSec) || 900) * 1000;
+    if (nowMs - prevState.reportedAt >= heartbeatMs) return true;
+    return false;
+}
+
+function qfStartNetProbe(cfg) {
+    if (!cfg || !cfg.targets || !cfg.targets.length || !cfg.postUrl) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    var storageKey = 'qf_net_probe_state';
+    var readState = function() {
+        try {
+            if (typeof sessionStorage === 'undefined') return null;
+            var raw = sessionStorage.getItem(storageKey);
+            return raw ? JSON.parse(raw) : null;
+        } catch (e) {
+            return null;
+        }
+    };
+    var writeState = function(st) {
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem(storageKey, JSON.stringify(st));
+            }
+        } catch (e) {}
+    };
+
+    var postReport = function(payload) {
+        var body = JSON.stringify(payload);
+        if (typeof fetch !== 'undefined') {
+            try {
+                fetch(cfg.postUrl, {
+                    method: 'POST',
+                    keepalive: true,
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest'
+                    },
+                    body: body
+                })['catch'](function() {});
+                return;
+            } catch (e) {}
+        }
+        if (typeof $ !== 'undefined' && $.ajax) {
+            try {
+                $.ajax({
+                    url: cfg.postUrl,
+                    type: 'POST',
+                    contentType: 'application/json',
+                    headers: {'X-Requested-With': 'XMLHttpRequest'},
+                    data: body
+                });
+            } catch (e) {}
+        }
+    };
+
+    var inFlight = false;
+    var runProbe = function(trigger, submitId) {
+        if (inFlight) return;
+        if (trigger === 'periodic' && typeof document.hidden === 'boolean' && document.hidden) return;
+        if (trigger === 'periodic' && typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        inFlight = true;
+
+        var startedAt = Date.now();
+        var timeoutMs = cfg.timeoutMs || 4000;
+        var remaining = cfg.targets.length;
+        var reachable = [];
+        var blocked = [];
+
+        var onOne = function(id, ok) {
+            if (ok) reachable.push(id);
+            else blocked.push(id);
+            remaining--;
+            if (remaining === 0) {
+                inFlight = false;
+                reachable.sort();
+                blocked.sort();
+                var nowMs = Date.now();
+                var durationMs = Math.max(0, nowMs - startedAt);
+                var prev = readState();
+                if (qfShouldReportNetProbe(trigger, prev, reachable, nowMs, cfg)) {
+                    var payload = {
+                        reachable: reachable,
+                        blocked: blocked,
+                        trigger: trigger,
+                        durationMs: durationMs
+                    };
+                    if (submitId !== undefined && submitId !== null) {
+                        payload.submitId = submitId;
+                    }
+                    writeState({reportedAt: nowMs, reachable: reachable});
+                    postReport(payload);
+                }
+            }
+        };
+
+        var launch = function(t) {
+            var cb = function(ok) { onOne(t.id, ok); };
+            try {
+                if (t.kind === 'cors') qfProbeCors(t, timeoutMs, cb);
+                else qfProbeImage(t, timeoutMs, cb);
+            } catch (e) {
+                onOne(t.id, false);
+            }
+        };
+
+        for (var i = 0; i < cfg.targets.length; i++) {
+            launch(cfg.targets[i]);
+        }
+    };
+
+    if (cfg.submitId !== undefined && cfg.submitId !== null) {
+        runProbe('post_submit', cfg.submitId);
+    } else if (cfg.isSubmitPage) {
+        runProbe('submit_page', null);
+    } else {
+        runProbe('init', null);
+    }
+
+    var intervalMs = (cfg.intervalSec || 240) * 1000;
+    if (typeof setInterval !== 'undefined') {
+        setInterval(function() { runProbe('periodic', null); }, intervalMs);
+    }
+    if (document.addEventListener) {
+        document.addEventListener('visibilitychange', function() {
+            if (!document.hidden) runProbe('visible', null);
+        });
+    }
+    if (window.addEventListener) {
+        window.addEventListener('online', function() {
+            runProbe('online', null);
+        });
+    }
+}

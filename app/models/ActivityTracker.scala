@@ -45,7 +45,9 @@ private[models] case class TrackState(
   lastIp: Option[String],
   lastDeviceId: Option[UUID],
   lastTouchMs: Long,
-  lastSseLogMs: Long
+  lastSseLogMs: Long,
+  lastNetProbeMs: Long = 0L,
+  lastNetReachable: Option[List[String]] = None
 )
 
 object ActivityTrackerActor {
@@ -240,7 +242,7 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
                 None
               } else {
                 val nextSseMs = if (sseDue) nowMs else state.lastSseLogMs
-                cache.put(sid, TrackState(nextIp, nextDid, nowMs, nextSseMs))
+                cache.put(sid, state.copy(lastIp = nextIp, lastDeviceId = nextDid, lastTouchMs = nowMs, lastSseLogMs = nextSseMs))
 
                 val actions = Vector.newBuilder[DBIO[Any]]
                 val sidStr = sid.toString
@@ -391,5 +393,77 @@ class ActivityTracker(dbConfig: DatabaseConfig[JdbcProfile], system: ActorSystem
     val touchOpt = prepareTouchForAction(team, snap)
     val actions = Seq(evInsert) ++ touchOpt.toSeq
     runForSession(team.sessionId)(db.run(DBIO.seq(actions: _*)))
+  }
+
+  def recordNetProbe(
+    team: LoggedInTeam,
+    trigger: String,
+    refSubmitId: Option[Long],
+    reachable: List[String],
+    blocked: List[String],
+    durationMs: Int
+  )(implicit req: RequestHeader): Future[Unit] = {
+    val snap = RequestSnapshot.from(req)
+    val nowMs = currentTimeMillis()
+    val ipStr = snap.ip.map(_.value)
+    val (allowed, sessionInsertOpt) = team.sessionId match {
+      case None => (true, None)
+      case Some(sid) =>
+        cacheLock.synchronized {
+          Option(cache.get(sid)) match {
+            case None =>
+              ensureCapacityLocked(sid, nowMs)
+              cache.put(sid, TrackState(ipStr, snap.deviceId, nowMs, 0L, nowMs, Some(reachable)))
+              (true, Some(insertSessionSql(sid, team, snap, onConflictUpdateTouch = true)))
+            case Some(state) =>
+              val isPriority = trigger == "post_submit" || state.lastNetReachable != Some(reachable)
+              val minGap = if (isPriority) 2000L else 30000L
+              if (state.lastNetReachable.isDefined && nowMs - state.lastNetProbeMs < minGap) {
+                (false, None)
+              } else {
+                cache.put(sid, state.copy(
+                  lastIp = state.lastIp.orElse(ipStr),
+                  lastDeviceId = state.lastDeviceId.orElse(snap.deviceId),
+                  lastTouchMs = nowMs,
+                  lastNetProbeMs = nowMs,
+                  lastNetReachable = Some(reachable)
+                ))
+                (true, None)
+              }
+          }
+        }
+    }
+    if (!allowed) {
+      Future.successful(())
+    } else {
+      runForSession(team.sessionId) {
+        val verifiedRefAction: DBIO[Option[Long]] = refSubmitId match {
+          case None => DBIO.successful(None)
+          case Some(sid) =>
+            SlickModel.submits
+              .filter(s => s.id === sid && s.contest === team.contest.id && s.team === team.team.id)
+              .map(_.id)
+              .take(1)
+              .result
+              .headOption
+        }
+        val probeInsertAction: DBIO[Int] = verifiedRefAction.flatMap { verifiedRef =>
+          SlickModel.participantNetProbes.map(p => (
+            p.seasonId, p.roundId, p.participantId, p.sessionId, p.deviceId, p.remoteAddr,
+            p.trigger, p.refSubmitId, p.reachableTargets, p.blockedTargets, p.durationMs
+          )) += ((
+            team.contest.seasonId, team.contest.id, team.team.id, team.sessionId, snap.deviceId, snap.ip,
+            trigger, verifiedRef, reachable, blocked, durationMs
+          ))
+        }
+        val action: DBIO[Unit] = sessionInsertOpt match {
+          case Some(ins) => DBIO.seq(ins, probeInsertAction)
+          case None => probeInsertAction.map(_ => ())
+        }
+        db.run(action).map { _ =>
+          qfMetrics.recordNetProbe(reachable.nonEmpty)
+        }
+      }
+    }
   }
 }

@@ -293,12 +293,19 @@ final class QfMetrics private (registerJvm: Boolean, appVersion: String) {
     "Total participant session anomaly events detected by ActivityTracker.",
     "kind"
   )
+  private val netProbesTotal = counter(
+    "qf_webapp_net_probes_total",
+    "Total participant wide-internet reachability probe reports recorded.",
+    "outcome"
+  )
 
   def recordActivityEviction(reason: String, count: Int): Unit =
     if (count > 0) activityEvictionsTotal.labelValues(reason).inc(count.toDouble)
 
   def recordActivityWriteFailure(): Unit = activityWritesFailedTotal.inc()
   def recordActivityAnomaly(kind: String): Unit = activityAnomaliesTotal.labelValues(kind).inc()
+  def recordNetProbe(reachable: Boolean): Unit =
+    netProbesTotal.labelValues(if (reachable) "reachable" else "blocked").inc()
 
   // Contest domain counters
   private val authLoginsTotal = counter(

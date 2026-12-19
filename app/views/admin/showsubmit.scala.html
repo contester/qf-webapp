@@ -79,10 +79,19 @@
         <hr/>
         <p><b>@messages("admin.submit.originHeading"):</b>
             @for(ip <- m.remoteAddr) { @messages("admin.submit.originIp"): <code>@ip</code> }
-            @messages("admin.submit.originClient"): @m.osBrowser
+            @if(m.osBrowser.nonEmpty) { @messages("admin.submit.originClient"): @m.osBrowser }
             @for(d <- m.deviceShort) { <span class="label label-default">@messages("admin.submit.originDevice"): #@d</span> }
             @for(s <- m.sessionShort) { <span class="label label-default">@messages("admin.submit.originSession"): #@s</span> }
             @for(lbl <- m.methodLabel) { @messages("admin.submit.originMethod"): @lbl }
+            @for(ns <- m.netStatus) {
+                @defining(m.netProbeDeltaSec.map(d => messages("admin.submit.netDelta", if (d > 0) s"+$d" else d.toString)).getOrElse("")) { delta =>
+                @if(ns == "reachable") {
+                    <span class="label label-danger" title="@messages("admin.submit.netReachableTitle", m.netReachableTargets.mkString(", "), delta)">@messages("admin.submit.netReachable")@if(m.netReachableTargets.nonEmpty) { (@m.netReachableTargets.mkString(", "))}@if(delta.nonEmpty) { @delta}</span>
+                } else {
+                    <span class="label label-success" title="@messages("admin.submit.netBlockedTitle", delta)">@messages("admin.submit.netBlocked")@if(delta.nonEmpty) { @delta}</span>
+                }
+                }
+            }
         </p>
     }
 }
